@@ -1,6 +1,8 @@
 mod preview;
 mod repl_menu;
 
+pub(crate) use preview::render_preview_button;
+
 use agent_settings::AgentSettings;
 use editor::actions::{
     AddSelectionAbove, AddSelectionBelow, CodeActionSource, DuplicateLineDown, GoToDiagnostic,

@@ -436,4 +436,48 @@ mod tests {
         assert_eq!(language_of(".envrc", cx), Some("Shell Script".into()));
         assert_eq!(language_of("deploy.sh", cx), Some("Shell Script".into()));
     }
+
+    #[test]
+    fn test_markdown_headings_by_level_and_quotes() {
+        use gpui::Hsla;
+        use rope::Rope;
+        use theme::SyntaxTheme;
+
+        let language = crate::language("markdown", tree_sitter_md::LANGUAGE.into());
+        language.set_theme(&SyntaxTheme::new_test([
+            ("title", Hsla::red()),
+            ("title.h1", Hsla::blue()),
+            ("title.h2", Hsla::green()),
+            ("quote", Hsla::white()),
+        ]));
+
+        let source = "# One\n\n## Two\n\n#### Four\n\n> Quoted\n";
+        let rope = Rope::from(source);
+        let highlights: Vec<_> = language.highlight_text(&rope, 0..rope.len()).collect();
+        let capture_at = |text: &str| {
+            let offset = source.find(text).unwrap();
+            let (_, id) = highlights
+                .iter()
+                .find(|(range, _)| range.contains(&offset))
+                .unwrap_or_else(|| panic!("{text:?} is not highlighted"));
+            language
+                .grammar()
+                .and_then(|grammar| {
+                    [
+                        "title.h1.markup",
+                        "title.h2.markup",
+                        "title.markup",
+                        "quote.markup",
+                    ]
+                    .into_iter()
+                    .find(|name| grammar.highlight_id_for_name(name) == Some(*id))
+                })
+                .unwrap()
+        };
+
+        assert_eq!(capture_at("One"), "title.h1.markup");
+        assert_eq!(capture_at("Two"), "title.h2.markup");
+        assert_eq!(capture_at("Four"), "title.markup");
+        assert_eq!(capture_at("Quoted"), "quote.markup");
+    }
 }

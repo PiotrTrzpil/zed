@@ -4,14 +4,37 @@
   (pipe_table)
 ] @text
 
-[
-  (atx_heading)
-  (setext_heading)
-  (thematic_break)
-] @title.markup
+; Headings carry their level, so a theme can color them apart; one that only sets
+; `title` still colors them all.
+(atx_heading
+  (atx_h1_marker)) @title.h1.markup
+
+(atx_heading
+  (atx_h2_marker)) @title.h2.markup
+
+(atx_heading
+  (atx_h3_marker)) @title.h3.markup
+
+(atx_heading
+  [
+    (atx_h4_marker)
+    (atx_h5_marker)
+    (atx_h6_marker)
+  ]) @title.markup
 
 (setext_heading
-  (paragraph) @title.markup)
+  (paragraph) @title.h1.markup
+  (setext_h1_underline) @title.h1.markup)
+
+(setext_heading
+  (paragraph) @title.h2.markup
+  (setext_h2_underline) @title.h2.markup)
+
+(thematic_break) @punctuation.markup
+
+; After `(paragraph) @text`, so quoted text takes this one.
+(block_quote
+  (paragraph) @quote.markup)
 
 [
   (list_marker_plus)

@@ -32,7 +32,10 @@ actions!(
         /// Opens a following markdown preview that syncs with the editor.
         OpenFollowingPreview,
         /// Closes the markdown preview and returns focus to the source editor.
-        CloseAndReturnToEditor
+        CloseAndReturnToEditor,
+        /// Switches the active Markdown file to its preview in the same pane, or a preview
+        /// back to its file. Works from anywhere in the workspace, such as the project panel.
+        TogglePreview
     ]
 );
 

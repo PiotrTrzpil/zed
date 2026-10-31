@@ -56,7 +56,7 @@ use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFon
 use crate::markdown_preview_settings::MarkdownPreviewSettings;
 use crate::{
     CloseAndReturnToEditor, OpenFollowingPreview, OpenPreview, OpenPreviewToTheSide, ScrollDown,
-    ScrollDownByItem,
+    ScrollDownByItem, TogglePreview,
 };
 use crate::{ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, ScrollUp, ScrollUpByItem};
 
@@ -200,6 +200,22 @@ impl MarkdownPreviewView {
         workspace.register_action(move |workspace, _: &OpenPreview, window, cx| {
             if let Some(item) = workspace.item_for_action(window, cx)
                 && let Some(editor) = item.act_as::<Editor>(cx)
+                && Self::is_markdown_file(&editor, cx)
+                && let Some(pane) = workspace.pane_for_item_id(item.item_id())
+            {
+                Self::open_preview_in_pane(workspace, editor, pane, window, cx);
+            }
+        });
+
+        workspace.register_action(move |workspace, _: &TogglePreview, window, cx| {
+            let Some(item) = workspace.item_for_action(window, cx) else {
+                return;
+            };
+            if let Some(preview) = item.downcast::<Self>() {
+                preview.update(cx, |preview, cx| {
+                    preview.close_and_return_to_editor(&CloseAndReturnToEditor, window, cx);
+                });
+            } else if let Some(editor) = item.act_as::<Editor>(cx)
                 && Self::is_markdown_file(&editor, cx)
                 && let Some(pane) = workspace.pane_for_item_id(item.item_id())
             {
@@ -1015,7 +1031,7 @@ impl MarkdownPreviewView {
         cx.notify();
     }
 
-    fn close_and_return_to_editor(
+    pub fn close_and_return_to_editor(
         &mut self,
         _: &CloseAndReturnToEditor,
         window: &mut Window,

@@ -21,9 +21,9 @@ use git::{CopyFilePermalink, OpenFilePermalink};
 use gpui::{
     Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, ClipboardItem, Context, Div,
     DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle, FocusOutEvent,
-    Focusable, KeyContext, MouseButton, NavigationDirection, Pixels, Point, PromptLevel, Render,
-    ScrollHandle, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window, actions,
-    anchored, deferred, prelude::*,
+    Focusable, Global, KeyContext, MouseButton, NavigationDirection, Pixels, Point, PromptLevel,
+    Render, ScrollHandle, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window,
+    actions, anchored, deferred, prelude::*,
 };
 use itertools::Itertools;
 use language::{Capability, DiagnosticSeverity};
@@ -4526,6 +4526,28 @@ impl Pane {
     }
 }
 
+type ActiveItemTabBarButton =
+    Rc<dyn Fn(&dyn ItemHandle, WeakEntity<Workspace>, &mut Window, &mut App) -> Option<AnyElement>>;
+
+/// Buttons other crates add to a pane's tab bar for its active item, such as a preview
+/// toggle for the file types they can preview.
+#[derive(Default)]
+struct ActiveItemTabBarButtons(Vec<ActiveItemTabBarButton>);
+
+impl Global for ActiveItemTabBarButtons {}
+
+/// Adds a button to every pane's tab bar, before its own buttons, for the active item.
+/// `render` returns `None` for items the button does not apply to.
+pub fn register_active_item_tab_bar_button(
+    cx: &mut App,
+    render: impl Fn(&dyn ItemHandle, WeakEntity<Workspace>, &mut Window, &mut App) -> Option<AnyElement>
+    + 'static,
+) {
+    cx.default_global::<ActiveItemTabBarButtons>()
+        .0
+        .push(Rc::new(render));
+}
+
 fn default_render_tab_bar_buttons(
     pane: &mut Pane,
     window: &mut Window,
@@ -4534,6 +4556,19 @@ fn default_render_tab_bar_buttons(
     if !pane.has_focus(window, cx) && !pane.context_menu_focused(window, cx) {
         return (None, None);
     }
+    let item_buttons: Vec<AnyElement> = match (
+        pane.active_item(),
+        cx.try_global::<ActiveItemTabBarButtons>(),
+    ) {
+        (Some(item), Some(buttons)) => {
+            let buttons = buttons.0.clone();
+            buttons
+                .iter()
+                .filter_map(|render| render(item.as_ref(), pane.workspace.clone(), window, cx))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     let (can_clone, can_split_move) = match pane.active_item() {
         Some(active_item) if active_item.can_split(cx) => (true, false),
         Some(_) => (false, pane.items_len() > 1),
@@ -4544,6 +4579,7 @@ fn default_render_tab_bar_buttons(
     let right_children = h_flex()
         // Instead we need to replicate the spacing from the [TabBar]'s `end_slot` here.
         .gap(DynamicSpacing::Base04.rems(cx))
+        .children(item_buttons)
         .child(
             PopoverMenu::new("pane-tab-bar-popover-menu")
                 .trigger_with_tooltip(

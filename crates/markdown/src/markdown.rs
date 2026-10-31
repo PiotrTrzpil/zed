@@ -341,6 +341,7 @@ impl MarkdownStyle {
         if is_preview {
             style.with_preview_overrides(
                 colors,
+                syntax,
                 theme_settings.markdown_preview_heading_font_weight(),
             )
         } else {
@@ -351,6 +352,7 @@ impl MarkdownStyle {
     fn with_preview_overrides(
         mut self,
         colors: &theme::ThemeColors,
+        syntax: &SyntaxTheme,
         heading_font_weight: FontWeight,
     ) -> Self {
         let body_font_size = rems(1.0);
@@ -409,6 +411,44 @@ impl MarkdownStyle {
 
         self.heading_border_color = Some(colors.border_variant);
 
+        self.with_markdown_syntax_colors(syntax)
+    }
+
+    /// Colors the preview like the editor colors Markdown source: headings by level,
+    /// inline code, links and quotes take the theme's Markdown syntax colors. Anything
+    /// the theme leaves out keeps the preview's own color.
+    fn with_markdown_syntax_colors(mut self, syntax: &SyntaxTheme) -> Self {
+        let color = |name: &str| {
+            let id = syntax.highlight_id(name)?;
+            syntax.get(id as usize)?.color
+        };
+        if let Some(levels) = self.heading_level_styles.as_mut() {
+            let heading_names = [
+                (&mut levels.h1, "title.h1.markup"),
+                (&mut levels.h2, "title.h2.markup"),
+                (&mut levels.h3, "title.h3.markup"),
+                (&mut levels.h4, "title.markup"),
+                (&mut levels.h5, "title.markup"),
+                (&mut levels.h6, "title.markup"),
+            ];
+            for (level, name) in heading_names {
+                if let (Some(level), Some(heading_color)) = (level.as_mut(), color(name)) {
+                    level.color = Some(heading_color);
+                }
+            }
+        }
+        if let Some(code_color) = color("text.literal.markup") {
+            self.inline_code.color = Some(code_color);
+        }
+        if let Some(link_color) = color("link_text.markup") {
+            self.link.color = Some(link_color);
+            if let Some(underline) = self.link.underline.as_mut() {
+                underline.color = Some(link_color.opacity(0.5));
+            }
+        }
+        if let Some(quote_color) = color("quote.markup") {
+            self.block_quote.color = Some(quote_color);
+        }
         self
     }
 
@@ -7753,6 +7793,55 @@ mod tests {
             h3_line_height > body_line_height,
             "H3 line height ({h3_line_height:?}) should be greater than body text ({body_line_height:?})"
         );
+    }
+
+    #[gpui::test]
+    fn test_markdown_preview_takes_markdown_syntax_colors(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
+        cx.update(|window, cx| {
+            let theme = cx.theme().clone();
+            let syntax = Arc::new(SyntaxTheme::new_test([
+                ("title", Hsla::red()),
+                ("title.h1", Hsla::blue()),
+                ("text.literal", Hsla::green()),
+                ("quote", Hsla::white()),
+            ]));
+            let preview = MarkdownStyle::themed_with_overrides(
+                MarkdownFont::Preview,
+                theme.colors(),
+                &syntax,
+                window,
+                cx,
+            );
+            let levels = preview.heading_level_styles.unwrap();
+            assert_eq!(levels.h1.unwrap().color, Some(Hsla::blue()));
+            assert_eq!(
+                levels.h2.unwrap().color,
+                Some(Hsla::red()),
+                "a level without its own color takes `title`"
+            );
+            assert_eq!(preview.inline_code.color, Some(Hsla::green()));
+            assert_eq!(preview.block_quote.color, Some(Hsla::white()));
+            assert_eq!(
+                preview.link.color,
+                Some(theme.colors().text_accent),
+                "a theme without link colors keeps the accent"
+            );
+
+            let editor = MarkdownStyle::themed_with_overrides(
+                MarkdownFont::Editor,
+                theme.colors(),
+                &syntax,
+                window,
+                cx,
+            );
+            assert_ne!(
+                editor.inline_code.color,
+                Some(Hsla::green()),
+                "only the preview takes the Markdown syntax colors"
+            );
+        });
     }
 
     #[gpui::test]

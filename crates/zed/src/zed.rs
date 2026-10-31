@@ -25,7 +25,7 @@ use breadcrumbs::Breadcrumbs;
 use client::zed_urls;
 use collections::VecDeque;
 use debugger_ui::debugger_panel::DebugPanel;
-use editor::{Editor, MultiBuffer};
+use editor::{Editor, EditorSettings, MultiBuffer};
 use extension_host::ExtensionStore;
 use feature_flags::{FeatureFlagAppExt as _, PanicFeatureFlag};
 use fs::Fs;
@@ -200,6 +200,15 @@ pub fn init(cx: &mut App) {
     cx.on_action(quit);
 
     cx.on_action(|_: &RestoreBanner, cx| title_bar::restore_banner(cx));
+
+    // The preview button sits among the editor toolbar's quick actions; with those hidden,
+    // the tab bar shows it instead.
+    workspace::register_active_item_tab_bar_button(cx, |item, workspace, _, cx| {
+        if EditorSettings::get_global(cx).toolbar.quick_actions {
+            return None;
+        }
+        quick_action_bar::render_preview_button(item, workspace, cx)
+    });
 
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
