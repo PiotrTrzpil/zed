@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Build this fork as an optimized Zed and install it as /Applications/Zed.app, in place of
+# the official one. It is built as the stable channel, so it keeps Zed's name, projects
+# and history; Zed's auto-update has to stay off, or it would bring the official release
+# back. A Homebrew `zed` cask is uninstalled, so `brew upgrade` can't either.
+#
+# Usage: script/install-main [--clean | --clean-all]
+#   --clean      afterwards, delete this build's intermediate files (the app doesn't need
+#                them; the next install builds from scratch)
+#   --clean-all  also delete the dev build that script/run-experimental runs
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+clean=0
+clean_all=0
+for arg in "$@"; do
+    case "$arg" in
+        --clean) clean=1 ;;
+        --clean-all) clean=1 clean_all=1 ;;
+        -h | --help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+
+app=/Applications/Zed.app
+triple="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
+build_dir="target/$triple/release"
+settings="$HOME/.config/zed/settings.json"
+
+if pgrep -f "^$app/Contents/MacOS/zed" >/dev/null; then
+    echo "Zed is running from $app; quit it first (cmd-q), then rerun." >&2
+    exit 1
+fi
+if [ "$(jq -r '.auto_update' "$settings" 2>/dev/null)" != "false" ]; then
+    echo "Set \"auto_update\": false in $settings first, or Zed would replace this build" >&2
+    echo "with the official release (new-mac-setup's user/zed.nu sets it)." >&2
+    exit 1
+fi
+if [ "$(cargo -q bundle --help 2>&1 | head -n 1)" != "cargo-bundle v0.6.1-zed" ]; then
+    echo "Installing Zed's cargo-bundle..."
+    cargo install cargo-bundle --git https://github.com/zed-industries/cargo-bundle.git --branch zed-deploy
+fi
+
+# Release settings as Zed ships them (.cargo/bundle-config.toml), with debug info cut to
+# file and line numbers for Zed's own crates, so the build stays smaller.
+build_config=(
+    --config .cargo/bundle-config.toml
+    --config 'profile.release.debug="line-tables-only"'
+    --config 'profile.release.package."*".debug=false'
+)
+export ZED_RELEASE_CHANNEL=stable
+
+echo "Building Zed (optimized; a fresh build takes a while)..."
+cargo "${build_config[@]}" rustc --release --package zed --bin zed --target "$triple" \
+    -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
+cargo "${build_config[@]}" build --release --package cli --target "$triple"
+
+echo "Creating the app bundle..."
+# cargo bundle reads [package.metadata.bundle]; the stable app's is bundle-stable.
+manifest=crates/zed/Cargo.toml
+cp "$manifest" "$manifest.install-main"
+trap 'mv "$manifest.install-main" "$manifest"' EXIT
+sed -i '' 's/package.metadata.bundle-stable/package.metadata.bundle/' "$manifest"
+app_path=$(cd crates/zed && cargo bundle --release --target "$triple" --select-workspace-root | xargs)
+mv "$manifest.install-main" "$manifest"
+trap - EXIT
+
+cp crates/zed/resources/Document.icns "$app_path/Contents/Resources/Document.icns"
+strip -x "$build_dir/zed" "$build_dir/cli"
+cp "$build_dir/zed" "$build_dir/cli" "$app_path/Contents/MacOS/"
+# Signed locally, without the entitlement for zed.dev's universal links, which needs Zed's team.
+sed '/com.apple.developer.associated-domains/,+1d' crates/zed/resources/zed.entitlements \
+    > "$app_path/Contents/Resources/zed.entitlements"
+codesign --force --deep --sign - \
+    --entitlements "$app_path/Contents/Resources/zed.entitlements" "$app_path"
+
+echo "Installing $app..."
+if brew list --cask zed >/dev/null 2>&1; then
+    brew uninstall --cask zed
+elif [ -e "$app" ]; then
+    trash "$app"
+fi
+mv "$app_path" "$app"
+# The `zed` command the Homebrew cask provided
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$app/Contents/MacOS/cli" "$HOME/.local/bin/zed"
+
+if ((clean_all)); then
+    echo "Deleting all build data..."
+    cargo clean
+elif ((clean)); then
+    echo "Deleting this build's data..."
+    cargo clean --release --target "$triple"
+fi
+
+echo "Installed $(defaults read "$app/Contents/Info" CFBundleShortVersionString) from $(git rev-parse --short HEAD) as $app"

@@ -22,3 +22,19 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 [env]
 MACOSX_DEPLOYMENT_TARGET = "12.0"
+
+# Dev builds tuned for using the app day to day, overriding the dev profile in Cargo.toml.
+# Less debug info keeps target/ small: file and line numbers for Zed's own crates, so
+# backtraces still point at the source, and none for third-party ones. Optimizing keeps
+# scrolling and highlighting smooth: third-party crates (grammars included) fully, as they
+# rarely rebuild, and Zed's own lightly, so edits still rebuild incrementally.
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 3
+
+[profile.dev.build-override]
+debug = false

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Run this fork as a separate "Zed Dev" app with its own settings, extensions and history in
+# ~/.zed-experimental (override with ZED_EXPERIMENTAL_DIR), so the installed Zed is untouched.
+# The first run copies settings and keymap from ~/.config/zed and puts terminal tabs in a vertical list on the left.
+#
+# Usage: script/run-experimental [--release] [path ...]
+
+set -euo pipefail
+
+data_dir="${ZED_EXPERIMENTAL_DIR:-$HOME/.zed-experimental}"
+config_dir="$data_dir/config"
+
+profile=()
+if [[ "${1:-}" == "--release" ]]; then
+    profile=(--release)
+    shift
+fi
+
+# Resolve paths against the caller's directory before moving to the repo
+paths=()
+for path in "$@"; do
+    paths+=("$(realpath "$path")")
+done
+
+if [[ ! -f "$config_dir/settings.json" ]]; then
+    mkdir -p "$config_dir"
+    if [[ -f "$HOME/.config/zed/settings.json" ]]; then
+        if ! jq '.terminal.tab_bar.placement = "left" | .left_dock_buttons = "dock" | .terminal.header = true' "$HOME/.config/zed/settings.json" > "$config_dir/settings.json"; then
+            cp "$HOME/.config/zed/settings.json" "$config_dir/settings.json"
+            echo "Copied settings as-is (not plain JSON); add \"terminal\": {\"tab_bar\": {\"placement\": \"left\"}} by hand." >&2
+        fi
+    else
+        echo '{ "terminal": { "tab_bar": { "placement": "left" } }, "left_dock_buttons": "dock" }' > "$config_dir/settings.json"
+    fi
+    if [[ -f "$HOME/.config/zed/keymap.json" ]]; then
+        cp "$HOME/.config/zed/keymap.json" "$config_dir/keymap.json"
+    fi
+fi
+
+cd "$(dirname "$0")/.."
+exec cargo run -p zed ${profile[@]+"${profile[@]}"} -- --user-data-dir "$data_dir" ${paths[@]+"${paths[@]}"}

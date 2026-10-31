@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Delete superseded test binaries in target/debug/deps, keeping the newest per crate.
+#
+# Each `cargo test -p <crate>` links a test binary of several hundred MB, and building the
+# same crate with other features or flags leaves the older binary behind. Only the newest
+# one runs again, so the rest are dead weight.
+#
+# Usage: script/prune-test-builds [--dry-run]
+
+set -euo pipefail
+
+deps="$(dirname "$0")/../target/debug/deps"
+dry_run=0
+[ "${1:-}" = "--dry-run" ] && dry_run=1
+[ -d "$deps" ] || exit 0
+
+# Test binaries are the executables named <crate>-<16 hex digits>, without an extension.
+test_binaries() {
+    find "$deps" -maxdepth 1 -type f -perm -u+x -name "${1:-*}-????????????????"
+}
+
+while read -r crate; do
+    # An app binary (zed, cli, ...) is copied to target/debug/<name>; its build here is
+    # current, so leave crates with one alone.
+    [ -x "$deps/../$crate" ] && continue
+    # Newest first; everything after the first is superseded.
+    test_binaries "$crate" | xargs ls -t | tail -n +2 | while read -r old; do
+        size=$(stat -f %z "$old")
+        echo "$( ((dry_run)) && echo "would delete" || echo "deleted") $(basename "$old") ($((size / 1048576)) MB)"
+        ((dry_run)) || rm -f "$old" "$old.d"
+    done
+done < <(test_binaries | sed -E 's|.*/||; s/-[0-9a-f]{16}$//' | sort | uniq -d)
