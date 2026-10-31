@@ -981,6 +981,10 @@ impl VsCodeSettings {
             scrollbar: None,
             scroll_multiplier: None,
             toolbar: None,
+            tab_bar: None,
+            agent_ready_bell: None,
+            header: None,
+            templates: None,
             show_count_badge: None,
             flexible: None,
         })
@@ -1120,6 +1124,7 @@ impl VsCodeSettings {
             }),
             zoomed_padding: None,
             focus_follows_mouse: None,
+            left_dock_buttons: None,
         }
     }
 

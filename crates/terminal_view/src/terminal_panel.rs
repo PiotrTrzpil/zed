@@ -11,14 +11,16 @@ use collections::HashMap;
 use db::kvp::KeyValueStore;
 use futures::{channel::oneshot, future::join_all};
 use gpui::{
-    Action, Anchor, App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, ParentElement, Pixels, Render, Styled, Task, TaskExt, WeakEntity,
-    Window, actions,
+    Action, Anchor, AnyElement, App, AsyncApp, AsyncWindowContext, Context, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Pixels, Render, Styled,
+    Subscription, Task, TaskExt, WeakEntity, Window, actions,
 };
 use itertools::Itertools;
 use project::{Fs, Project};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use settings::{Settings, TerminalDockPosition};
+use settings::{Settings, SettingsStore, TerminalDockPosition};
 use task::{RevealStrategy, RevealTarget, Shell, ShellBuilder, SpawnInTerminal, TaskId};
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
@@ -28,7 +30,7 @@ use ui::{
 use util::{ResultExt, TryFutureExt, defer};
 use workspace::{
     ActivateNextPane, ActivatePane, ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight,
-    ActivatePaneUp, ActivatePreviousPane, DraggedTab, ItemId, MoveItemToPane,
+    ActivatePaneUp, ActivatePreviousPane, CloseActiveItem, DraggedTab, ItemId, MoveItemToPane,
     MoveItemToPaneInDirection, MovePaneDown, MovePaneLeft, MovePaneRight, MovePaneUp, Pane,
     PaneGroup, SplitDirection, SplitDown, SplitLeft, SplitMode, SplitRight, SplitUp, SwapPaneDown,
     SwapPaneLeft, SwapPaneRight, SwapPaneUp, ToggleZoom, Workspace,
@@ -42,13 +44,25 @@ use zed_actions::assistant::InlineAssist;
 
 const TERMINAL_PANEL_KEY: &str = "TerminalPanel";
 
+/// Opens a new terminal and runs one of the `terminal.templates` commands in it.
+#[derive(Clone, PartialEq, Eq, Deserialize, JsonSchema, Action)]
+#[action(namespace = terminal_panel)]
+#[serde(deny_unknown_fields)]
+pub struct NewTerminalFromTemplate {
+    /// The template's name, as in the settings.
+    pub name: String,
+}
+
 actions!(
     terminal_panel,
     [
         /// Toggles the terminal panel.
         Toggle,
         /// Toggles focus on the terminal panel.
-        ToggleFocus
+        ToggleFocus,
+        /// Switches the terminal panel between showing one terminal at a time and
+        /// tiling all of its terminals side by side.
+        ToggleAllSessions
     ]
 );
 
@@ -56,6 +70,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, _window, _: &mut Context<Workspace>| {
             workspace.register_action(TerminalPanel::new_terminal);
+            workspace.register_action(TerminalPanel::new_terminal_from_template);
             workspace.register_action(TerminalPanel::open_terminal);
             workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
                 if is_enabled_in_workspace(workspace, cx) {
@@ -69,10 +84,23 @@ pub fn init(cx: &mut App) {
                     }
                 }
             });
+            workspace.register_action(|workspace, _: &ToggleAllSessions, window, cx| {
+                let Some(terminal_panel) = workspace.panel::<TerminalPanel>(cx) else {
+                    return;
+                };
+                terminal_panel.update(cx, |terminal_panel, cx| {
+                    terminal_panel.toggle_all_sessions(window, cx);
+                });
+                if !terminal_panel.read(cx).active {
+                    workspace.focus_panel::<TerminalPanel>(window, cx);
+                }
+            });
         },
     )
     .detach();
 }
+
+const TAB_BAR_WIDTH_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 pub struct TerminalPanel {
     pub(crate) active_pane: Entity<Pane>,
@@ -87,6 +115,38 @@ pub struct TerminalPanel {
     deferred_tasks: HashMap<TaskId, Task<()>>,
     assistant_enabled: bool,
     active: bool,
+    pending_tab_bar_width_save: Task<()>,
+    /// Whether every terminal of the panel is tiled at once, instead of only the active one.
+    all_sessions: bool,
+    _settings_subscription: Subscription,
+}
+
+/// The columns and rows of the all-sessions view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TileGrid {
+    columns: u16,
+    rows: u16,
+}
+
+impl TileGrid {
+    /// Up to three terminals sit side by side in one row; more wrap onto two rows.
+    fn for_count(count: usize) -> Self {
+        let count = u16::try_from(count).unwrap_or(u16::MAX);
+        match count {
+            0 | 1 => Self {
+                columns: 1,
+                rows: 1,
+            },
+            2 | 3 => Self {
+                columns: count,
+                rows: 1,
+            },
+            _ => Self {
+                columns: count.div_ceil(2),
+                rows: 2,
+            },
+        }
+    }
 }
 
 impl TerminalPanel {
@@ -107,9 +167,37 @@ impl TerminalPanel {
             deferred_tasks: HashMap::default(),
             assistant_enabled: false,
             active: false,
+            pending_tab_bar_width_save: Task::ready(()),
+            all_sessions: false,
+            _settings_subscription: cx.observe_global::<SettingsStore>(|this, cx| {
+                for pane in this.center.panes() {
+                    pane.update(cx, apply_tab_bar_placement);
+                }
+            }),
         };
         terminal_panel.apply_tab_bar_buttons(&terminal_panel.active_pane, cx);
         terminal_panel
+    }
+
+    /// Saves a dragged tab list width once the drag settles, so a drag writes the
+    /// settings file once rather than on every mouse move.
+    fn save_tab_bar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        let fs = self.fs.clone();
+        self.pending_tab_bar_width_save = cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(TAB_BAR_WIDTH_SAVE_DELAY)
+                .await;
+            cx.update(|cx| {
+                settings::update_settings_file(fs, cx, move |settings, _| {
+                    settings
+                        .terminal
+                        .get_or_insert_default()
+                        .tab_bar
+                        .get_or_insert_default()
+                        .width = Some(settings::PixelSetting(f32::from(width)));
+                });
+            });
+        });
     }
 
     pub fn set_assistant_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -117,6 +205,126 @@ impl TerminalPanel {
         for pane in self.center.panes() {
             self.apply_tab_bar_buttons(pane, cx);
         }
+    }
+
+    pub(crate) fn shows_all_sessions(&self) -> bool {
+        self.all_sessions
+    }
+
+    /// Whether `item_id` is the active tab of the panel's active pane, the terminal
+    /// the panel shows when it shows only one.
+    pub(crate) fn is_active_terminal(&self, item_id: EntityId, cx: &App) -> bool {
+        self.active_pane
+            .read(cx)
+            .active_item()
+            .is_some_and(|item| item.item_id() == item_id)
+    }
+
+    fn toggle_all_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.all_sessions = !self.all_sessions;
+        if self.focus_handle.contains_focused(window, cx) {
+            self.focus_active_terminal(window, cx);
+        }
+        self.serialize(cx);
+        cx.notify();
+    }
+
+    fn focus_active_terminal(&self, window: &mut Window, cx: &mut App) {
+        self.active_pane.update(cx, |pane, cx| {
+            pane.focus_active_item(window, cx);
+        });
+    }
+
+    /// Makes a tile's terminal the panel's active one and focuses it, so a click
+    /// anywhere on the tile sends typing there, and leaving the all-sessions view
+    /// shows the terminal you last worked in.
+    fn activate_tile(
+        &mut self,
+        pane: &Entity<Pane>,
+        item_id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_pane = pane.clone();
+        pane.update(cx, |pane, cx| {
+            let Some(index) = pane.items().position(|item| item.item_id() == item_id) else {
+                return;
+            };
+            if index != pane.active_item_index() {
+                pane.activate_item(index, true, false, window, cx);
+            }
+            let Some(focus_handle) = pane
+                .item_for_index(index)
+                .map(|item| item.item_focus_handle(cx))
+            else {
+                return;
+            };
+            if !focus_handle.contains_focused(window, cx) {
+                window.focus(&focus_handle, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Panes are not rendered while their terminals are tiled, so closing the active
+    /// terminal is handled here, after which focus moves to the next active terminal.
+    fn close_active_tile(
+        &mut self,
+        action: &CloseActiveItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let close = self
+            .active_pane
+            .update(cx, |pane, cx| pane.close_active_item(action, window, cx));
+        cx.spawn_in(window, async move |terminal_panel, cx| {
+            close.await?;
+            terminal_panel.update_in(cx, |terminal_panel, window, cx| {
+                terminal_panel.focus_active_terminal(window, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Every terminal of every pane in a grid, each live and taking input.
+    /// `None` when there is nothing to tile.
+    fn render_all_sessions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut tiles = Vec::new();
+        for pane in self.center.panes() {
+            for item in pane.read(cx).items() {
+                tiles.push((pane.clone(), item.item_id(), item.to_any_view()));
+            }
+        }
+        if tiles.is_empty() {
+            return None;
+        }
+        let grid = TileGrid::for_count(tiles.len());
+        let border_color = cx.theme().colors().border;
+        Some(
+            div()
+                .size_full()
+                .grid()
+                .grid_cols(grid.columns)
+                .grid_rows(grid.rows)
+                .on_action(cx.listener(Self::close_active_tile))
+                .children(tiles.into_iter().map(|(pane, item_id, view)| {
+                    div()
+                        .size_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .border_r_1()
+                        .border_b_1()
+                        .border_color(border_color)
+                        .capture_any_mouse_down(cx.listener(
+                            move |terminal_panel, _, window, cx| {
+                                terminal_panel.activate_tile(&pane, item_id, window, cx);
+                            },
+                        ))
+                        .child(view)
+                }))
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn apply_tab_bar_buttons(
@@ -154,12 +362,22 @@ impl TerminalPanel {
                             .with_handle(pane.new_item_context_menu_handle.clone())
                             .menu(move |window, cx| {
                                 let focus_handle = focus_handle.clone();
+                                let templates = TerminalSettings::get_global(cx).templates.clone();
                                 let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.context(focus_handle.clone())
-                                        .action(
-                                            "New Terminal",
-                                            workspace::NewTerminal::default().boxed_clone(),
-                                        )
+                                    let mut menu = menu.context(focus_handle.clone()).action(
+                                        "New Terminal",
+                                        workspace::NewTerminal::default().boxed_clone(),
+                                    );
+                                    for template in templates {
+                                        menu = menu.action(
+                                            template.name.clone(),
+                                            NewTerminalFromTemplate {
+                                                name: template.name,
+                                            }
+                                            .boxed_clone(),
+                                        );
+                                    }
+                                    menu.separator()
                                         // We want the focus to go back to terminal panel once task modal is dismissed,
                                         // hence we focus that first. Otherwise, we'd end up without a focused element, as
                                         // context menu will be gone the moment we spawn the modal.
@@ -200,6 +418,16 @@ impl TerminalPanel {
                                     })
                                     .into()
                                 }
+                            }),
+                    )
+                    .child(
+                        IconButton::new("terminal-all-sessions", IconName::LucideColumns2)
+                            .icon_size(IconSize::Small)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(ToggleAllSessions.boxed_clone(), cx);
+                            })
+                            .tooltip(|_window, cx| {
+                                Tooltip::for_action("Show All Terminals", &ToggleAllSessions, cx)
                             }),
                     )
                     .child({
@@ -333,6 +561,9 @@ impl TerminalPanel {
                 .log_err()
                 .flatten()
         {
+            terminal_panel.update(cx, |terminal_panel, _| {
+                terminal_panel.all_sessions = serialized_panel.all_sessions;
+            })?;
             let started_at = std::time::Instant::now();
             let deserialized = workspace
                 .update_in(cx, |workspace, window, cx| {
@@ -433,11 +664,30 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         match event {
-            pane::Event::ActivateItem { .. } => self.serialize(cx),
-            pane::Event::RemovedItem { .. } => self.serialize(cx),
+            pane::Event::ActivateItem { .. } => {
+                self.serialize(cx);
+                // Tiles show which terminal is active, and are drawn by the panel.
+                if self.all_sessions {
+                    cx.notify();
+                }
+            }
+            pane::Event::VerticalTabBarResized { width } => self.save_tab_bar_width(*width, cx),
+            pane::Event::RemovedItem { .. } => {
+                self.serialize(cx);
+                if self.all_sessions {
+                    cx.notify();
+                }
+            }
             pane::Event::Remove { focus_on_pane } => {
                 let pane_count_before_removal = self.center.panes().len();
                 let _removal_result = self.center.remove(pane, cx);
+                if *pane == self.active_pane
+                    && let Some(next_pane) = focus_on_pane
+                        .clone()
+                        .or_else(|| self.center.panes().pop().cloned())
+                {
+                    self.active_pane = next_pane;
+                }
                 if pane_count_before_removal == 1 {
                     self.center.first_pane().update(cx, |pane, cx| {
                         pane.set_zoomed(false, cx);
@@ -474,6 +724,9 @@ impl TerminalPanel {
                     })
                 }
                 self.serialize(cx);
+                if self.all_sessions {
+                    cx.notify();
+                }
             }
             &pane::Event::Split { direction, mode } => {
                 match mode {
@@ -777,6 +1030,42 @@ impl TerminalPanel {
             .detach_and_log_err(cx);
     }
 
+    fn new_terminal_from_template(
+        workspace: &mut Workspace,
+        action: &NewTerminalFromTemplate,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(template) = TerminalSettings::get_global(cx)
+            .templates
+            .iter()
+            .find(|template| template.name == action.name)
+            .cloned()
+        else {
+            log::warn!("no terminal template named {:?}", action.name);
+            return;
+        };
+        let Some(terminal_panel) = workspace.panel::<Self>(cx) else {
+            return;
+        };
+        let terminal = terminal_panel.update(cx, |this, cx| {
+            this.add_terminal_shell(
+                false,
+                default_working_directory(workspace, cx),
+                RevealStrategy::Always,
+                window,
+                cx,
+            )
+        });
+        cx.spawn(async move |_, cx| {
+            let terminal = terminal.await?;
+            terminal.update(cx, |terminal, _| {
+                terminal.input(format!("{}\r", template.command).into_bytes());
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     fn terminals_for_task(
         &self,
         label: &str,
@@ -1067,12 +1356,13 @@ impl TerminalPanel {
                 .timer(Duration::from_millis(50))
                 .await;
             let terminal_panel = terminal_panel.upgrade()?;
-            let items = terminal_panel.update(cx, |terminal_panel, cx| {
-                SerializedItems::WithSplits(serialize_pane_group(
+            let (items, all_sessions) = terminal_panel.update(cx, |terminal_panel, cx| {
+                let items = SerializedItems::WithSplits(serialize_pane_group(
                     &terminal_panel.center,
                     &terminal_panel.active_pane,
                     cx,
-                ))
+                ));
+                (items, terminal_panel.all_sessions)
             });
             cx.background_spawn(
                 async move {
@@ -1081,6 +1371,7 @@ impl TerminalPanel {
                         serde_json::to_string(&SerializedTerminalPanel {
                             items,
                             active_item_id: None,
+                            all_sessions,
                         })?,
                     )
                     .await?;
@@ -1300,6 +1591,11 @@ pub fn prepare_task_for_spawn(
     }
 }
 
+fn apply_tab_bar_placement(pane: &mut Pane, cx: &mut Context<Pane>) {
+    let tab_bar = TerminalSettings::get_global(cx).tab_bar;
+    pane.set_tab_bar_placement(tab_bar.placement, tab_bar.width, cx);
+}
+
 fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
     workspace.project().read(cx).supports_terminal(cx)
 }
@@ -1328,6 +1624,7 @@ pub fn new_terminal_pane(
         pane.display_nav_history_buttons(None);
         pane.set_should_display_tab_bar(|_, _| true);
         pane.set_zoom_out_on_close(false);
+        apply_tab_bar_placement(&mut pane, cx);
 
         let split_closure_terminal_panel = terminal_panel.downgrade();
         pane.set_can_split(Some(Arc::new(move |pane, dragged_item, _window, cx| {
@@ -1503,26 +1800,33 @@ impl Render for TerminalPanel {
                 )
                 .child(Label::new(label).color(Color::Muted))
         });
+        let all_sessions = self
+            .all_sessions
+            .then(|| self.render_all_sessions(cx))
+            .flatten();
         self.workspace
             .update(cx, |workspace, cx| {
                 registrar
                     .track_focus(&self.focus_handle)
                     .size_full()
                     .relative()
-                    .child(self.center.render(
-                        workspace.zoomed_item(),
-                        None,
-                        &workspace::PaneRenderContext {
-                            follower_states: &HashMap::default(),
-                            active_call: workspace.active_call(),
-                            active_pane: &self.active_pane,
-                            app_state: workspace.app_state(),
-                            project: workspace.project(),
-                            workspace: &workspace.weak_handle(),
-                        },
-                        window,
-                        cx,
-                    ))
+                    .map(|this| match all_sessions {
+                        Some(all_sessions) => this.child(all_sessions),
+                        None => this.child(self.center.render(
+                            workspace.zoomed_item(),
+                            None,
+                            &workspace::PaneRenderContext {
+                                follower_states: &HashMap::default(),
+                                active_call: workspace.active_call(),
+                                active_pane: &self.active_pane,
+                                app_state: workspace.app_state(),
+                                project: workspace.project(),
+                                workspace: &workspace.weak_handle(),
+                            },
+                            window,
+                            cx,
+                        )),
+                    })
                     .children(restoring_placeholder)
             })
             .ok()
@@ -1676,6 +1980,13 @@ impl Focusable for TerminalPanel {
 
 impl Panel for TerminalPanel {
     fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
+        // Panes are not rendered while their terminals are tiled, so their focus
+        // handles would not pass focus on to the active terminal.
+        if self.all_sessions
+            && let Some(item) = self.active_pane.read(cx).active_item()
+        {
+            return item.item_focus_handle(cx);
+        }
         self.active_pane.focus_handle(cx)
     }
 
@@ -1905,6 +2216,74 @@ mod tests {
             result.command_label, expected_shell,
             "We show the shell launch for empty commands"
         );
+    }
+
+    #[test]
+    fn test_tile_grid() {
+        let grid = |count| {
+            let grid = TileGrid::for_count(count);
+            (grid.columns, grid.rows)
+        };
+        assert_eq!(grid(0), (1, 1));
+        assert_eq!(grid(1), (1, 1));
+        assert_eq!(grid(2), (2, 1));
+        assert_eq!(grid(3), (3, 1));
+        assert_eq!(grid(4), (2, 2));
+        assert_eq!(grid(5), (3, 2));
+        assert_eq!(grid(6), (3, 2));
+        assert_eq!(grid(7), (4, 2));
+    }
+
+    #[test]
+    fn test_all_sessions_defaults_off_in_older_serialized_state() {
+        let panel: SerializedTerminalPanel =
+            serde_json::from_str(r#"{"items":[1,2],"active_item_id":2}"#).unwrap();
+        assert!(!panel.all_sessions);
+    }
+
+    #[gpui::test]
+    async fn test_all_sessions_keeps_the_last_activated_terminal(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+
+        for _ in 0..2 {
+            let task = window_handle
+                .update(cx, |_, window, cx| {
+                    terminal_panel.update(cx, |panel, cx| {
+                        panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                    })
+                })
+                .unwrap();
+            task.await.unwrap();
+        }
+        cx.run_until_parked();
+
+        let (pane, first, second) = terminal_panel.read_with(cx, |panel, cx| {
+            let pane = panel.active_pane.clone();
+            let ids: Vec<_> = pane.read(cx).items().map(|item| item.item_id()).collect();
+            (pane, ids[0], ids[1])
+        });
+        terminal_panel.read_with(cx, |panel, cx| {
+            assert!(panel.is_active_terminal(second, cx));
+        });
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                terminal_panel.update(cx, |panel, cx| {
+                    panel.toggle_all_sessions(window, cx);
+                    panel.activate_tile(&pane, first, window, cx);
+                    panel.toggle_all_sessions(window, cx);
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        terminal_panel.read_with(cx, |panel, cx| {
+            assert!(!panel.shows_all_sessions());
+            assert!(panel.is_active_terminal(first, cx));
+            assert!(!panel.is_active_terminal(second, cx));
+        });
     }
 
     #[gpui::test]
@@ -2339,6 +2718,7 @@ mod tests {
                     SerializedTerminalPanel {
                         items: SerializedItems::NoSplits(vec![12345]),
                         active_item_id: Some(12345),
+                        all_sessions: false,
                     },
                     terminal_panel.downgrade(),
                     window,
@@ -2416,6 +2796,7 @@ mod tests {
                             },
                         )),
                         active_item_id: None,
+                        all_sessions: false,
                     },
                     terminal_panel.downgrade(),
                     window,

@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Pin badges for the kind of work on a Zed terminal tab.
+#
+#   zed-term-badge refactor tests       # up to two kinds of work
+#   zed-term-badge --clear              # take them off
+#   zed-term-badge --done               # mark the task done
+#   zed-term-badge --done --link FILE   # ...with a button on the tab that opens FILE (or a URL)
+#   zed-term-badge                      # list the badge names
+#
+# The names come from crates/terminal_view/src/badges.json; others show as "other".
+# Zed gives every local terminal a file to write to in $ZED_TERM_BADGES. The badges
+# belong to the coding agent (Claude Code, Grok or Codex) above this command: the tab
+# shows them while that agent runs, and under Claude until a /clear or /resume moves
+# it to another conversation. The next prompt sent to the agent takes the done mark off.
+
+set -eo pipefail
+
+usage() {
+    sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+BADGES_JSON="${BASH_SOURCE[0]%/*}/../crates/terminal_view/src/badges.json"
+MAX_BADGES=$(jq -r .max "$BADGES_JSON")
+
+list_badges() {
+    jq -r '"Up to \(.max) badges:", (.badges | to_entries[] | "  \(.key | . + (" " * (10 - length))) \(.value.label)")' "$BADGES_JSON"
+}
+
+clear=0
+done_=0
+link=""
+names=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --clear) clear=1 ;;
+        --done) done_=1 ;;
+        --link)
+            [ $# -ge 2 ] || { echo "--link needs a file or URL" >&2; exit 2; }
+            link="$2"
+            shift
+            ;;
+        --link=*) link="${1#--link=}" ;;
+        -h | --help) usage; exit 0 ;;
+        -*) echo "Unknown option: $1" >&2; exit 2 ;;
+        *) names+=("$1") ;;
+    esac
+    shift
+done
+
+if [ ${#names[@]} -eq 0 ] && [ $clear -eq 0 ] && [ $done_ -eq 0 ]; then
+    list_badges
+    exit 0
+fi
+modes=$((clear + done_))
+[ ${#names[@]} -gt 0 ] && modes=$((modes + 1))
+if [ $modes -gt 1 ]; then
+    echo "Pass badge names, --clear or --done, only one" >&2
+    exit 2
+fi
+if [ -n "$link" ] && [ $done_ -eq 0 ]; then
+    echo "--link goes with --done" >&2
+    exit 2
+fi
+if [ ${#names[@]} -gt $MAX_BADGES ]; then
+    echo "At most $MAX_BADGES badges, got ${#names[@]}" >&2
+    exit 2
+fi
+if [ -z "${ZED_TERM_BADGES:-}" ]; then
+    echo "Not in a local Zed terminal (\$ZED_TERM_BADGES is unset)" >&2
+    exit 1
+fi
+
+# A relative file is relative to where the agent works.
+case "$link" in
+    "" | /* | http://* | https://*) ;;
+    *) link="$PWD/$link" ;;
+esac
+
+# The nearest Claude Code, Grok or Codex process above this command. The native
+# Claude install runs a binary named after its version, so look at argv[0].
+owner=0
+pid=$PPID
+while [ "${pid:-0}" -gt 1 ]; do
+    line=$(ps -o ppid= -o args= -p "$pid" 2>/dev/null) || break
+    read -r ppid command _ <<<"$line"
+    base=$(basename -- "${command#-}" | tr '[:upper:]' '[:lower:]')
+    case "$base" in
+        claude* | grok* | codex*)
+            owner=$pid
+            break
+            ;;
+    esac
+    pid=$ppid
+done
+if [ "$owner" -eq 0 ]; then
+    echo "No agent (claude, grok, codex) above this command" >&2
+    exit 1
+fi
+
+session=$(tr '[:upper:]' '[:lower:]' <<<"${CLAUDE_CODE_SESSION_ID:-}")
+previous='{}'
+[ -f "$ZED_TERM_BADGES" ] && previous=$(cat "$ZED_TERM_BADGES")
+
+mkdir -p "$(dirname -- "$ZED_TERM_BADGES")"
+tmp=$(mktemp "$ZED_TERM_BADGES.XXXXXX")
+jq -n \
+    --argjson previous "$previous" \
+    --argjson owner "$owner" \
+    --arg session "$session" \
+    --argjson clear "$clear" \
+    --argjson done "$done_" \
+    --arg link "$link" \
+    '
+    # --done keeps the labels the same agent pinned in the same conversation.
+    (($previous | select(.owner == $owner and .session == $session) | .badges) // []) as $kept
+    | {
+        owner: $owner,
+        session: $session,
+        badges: (if $done == 1 then $kept elif $clear == 1 then [] else $ARGS.positional end),
+        done: ($done == 1),
+        link: $link
+      }' \
+    --args ${names[@]+"${names[@]}"} >"$tmp"
+mv "$tmp" "$ZED_TERM_BADGES"
+
+jq -r '
+    [.badges[], (if .done then "(done)" else empty end), (if .link != "" then "→ \(.link)" else empty end)]
+    | if length == 0 then "Badges cleared" else "Badges: \(join(" "))" end
+' "$ZED_TERM_BADGES"

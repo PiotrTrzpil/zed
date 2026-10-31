@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Import Lucide icons into Zed as `IconName::Lucide<Name>`.
+
+Usage:
+  script/import-lucide-icons <lucide-react package dir> <Name>...
+  script/import-lucide-icons <lucide-react package dir> --from-badges
+
+Names are Lucide's PascalCase names (`CalendarDays`, `BarChart3`), aliases included.
+`--from-badges` takes every `icon` in the terminal badge list
+(`crates/terminal_view/src/badges.json`). Each icon becomes
+`assets/icons/lucide_<name>.svg` and an `IconName` variant; ones already there are
+rewritten in place. Lucide is ISC licensed, listed in `assets/icons/LICENSES`.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ZED = Path(__file__).resolve().parent.parent
+ICONS_DIR = ZED / "assets" / "icons"
+ICONS_RS = ZED / "crates" / "icons" / "src" / "icons.rs"
+BADGES_JSON = ZED / "crates" / "terminal_view" / "src" / "badges.json"
+
+EXPORT_RE = re.compile(r"export \{ ([^}]*) \} from '\./icons/([a-z0-9-]+)\.js';")
+DEFAULT_AS_RE = re.compile(r"default as (\w+)")
+NODE_RE = re.compile(r'\[\s*"(\w+)",\s*\{([^}]*)\}\s*\]')
+ATTR_RE = re.compile(r'(\w+): "([^"]*)"')
+
+
+def snake_case(name: str) -> str:
+    """`LucideBarChart3` → `lucide_bar_chart3`, as strum's `snake_case` names variants."""
+    out = []
+    for i, char in enumerate(name):
+        if char.isupper() and i > 0:
+            prev = name[i - 1]
+            next_lower = i + 1 < len(name) and name[i + 1].islower()
+            if prev.islower() or prev.isdigit() or (prev.isupper() and next_lower):
+                out.append("_")
+        out.append(char.lower())
+    return "".join(out)
+
+
+def icon_files(package: Path) -> dict[str, str]:
+    """Every exported name (aliases too) → its file under `dist/esm/icons`."""
+    index = (package / "dist" / "esm" / "lucide-react.js").read_text()
+    files: dict[str, str] = {}
+    for exports, file in EXPORT_RE.findall(index):
+        for name in DEFAULT_AS_RE.findall(exports):
+            files[name] = file
+    return files
+
+
+def svg(package: Path, file: str) -> str:
+    source = (package / "dist" / "esm" / "icons" / f"{file}.js").read_text()
+    node = source[source.index("const __iconNode") : source.index("];")]
+    elements = []
+    for tag, attrs in NODE_RE.findall(node):
+        pairs = [(key, value) for key, value in ATTR_RE.findall(attrs) if key != "key"]
+        rendered = " ".join(f'{key}="{value}"' for key, value in pairs)
+        elements.append(f"<{tag} {rendered}/>")
+    if not elements:
+        raise SystemExit(f"No shapes in {file}.js")
+    # Zed draws icons as a mask in the color it is given, so the stroke color here
+    # only has to be opaque.
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" '
+        'fill="none" stroke="black" stroke-width="2" stroke-linecap="round" '
+        'stroke-linejoin="round">\n'
+        + "\n".join(elements)
+        + "\n</svg>\n"
+    )
+
+
+def add_variants(variants: list[str]) -> None:
+    """Adds the variants to `IconName`, each at its alphabetical place."""
+    source = ICONS_RS.read_text()
+    start = source.index("pub enum IconName {\n") + len("pub enum IconName {\n")
+    end = source.index("\n}\n", start)
+    existing = [line.strip().rstrip(",") for line in source[start:end].splitlines()]
+    for variant in variants:
+        if variant in existing:
+            continue
+        index = next((i for i, name in enumerate(existing) if name > variant), len(existing))
+        existing.insert(index, variant)
+    body = "\n".join(f"    {name}," for name in existing)
+    ICONS_RS.write_text(source[:start] + body + source[end:])
+
+
+def main() -> None:
+    if len(sys.argv) < 3:
+        raise SystemExit(__doc__)
+    package = Path(sys.argv[1]).expanduser()
+    if sys.argv[2] == "--from-badges":
+        badges = json.loads(BADGES_JSON.read_text())["badges"]
+        names = sorted({spec["icon"] for spec in badges.values()})
+    else:
+        names = sys.argv[2:]
+
+    files = icon_files(package)
+    unknown = [name for name in names if name not in files]
+    if unknown:
+        raise SystemExit(f"Not in lucide-react: {', '.join(unknown)}")
+
+    variants = []
+    for name in names:
+        variant = f"Lucide{name}"
+        (ICONS_DIR / f"{snake_case(variant)}.svg").write_text(svg(package, files[name]))
+        variants.append(variant)
+    add_variants(variants)
+    print(f"Imported {len(variants)} icons: {', '.join(names)}")
+
+
+if __name__ == "__main__":
+    main()

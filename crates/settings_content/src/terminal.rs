@@ -210,6 +210,22 @@ pub struct TerminalSettingsContent {
     pub scroll_multiplier: Option<f32>,
     /// Toolbar related settings
     pub toolbar: Option<TerminalToolbarContent>,
+    /// Tab bar related settings
+    pub tab_bar: Option<TerminalTabBarContent>,
+    /// Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex)
+    /// finishes a turn in a terminal you are not looking at.
+    ///
+    /// Default: false
+    pub agent_ready_bell: Option<bool>,
+    /// Whether terminals in the terminal panel show a bar above them with the session's
+    /// title, its folder, its agent, and buttons to move or hide the panel and close the
+    /// terminal.
+    ///
+    /// Default: false
+    pub header: Option<bool>,
+    /// Commands offered under the terminal panel's "New…" button. Each opens a new
+    /// terminal and runs its command in the shell, which stays when the command exits.
+    pub templates: Option<Vec<TerminalTemplate>>,
     /// Scrollbar-related settings
     pub scrollbar: Option<ScrollbarSettingsContent>,
     /// The minimum APCA perceptual contrast between foreground and background colors.
@@ -245,7 +261,7 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
         cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
         keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
         default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
-        scrollbar, minimum_contrast, show_count_badge, bell,
+        tab_bar, agent_ready_bell, header, templates, scrollbar, minimum_contrast, show_count_badge, bell,
     },
     defaults: {},
 });
@@ -447,6 +463,30 @@ pub enum TerminalBlink {
 pub enum AlternateScroll {
     On,
     Off,
+}
+
+/// A command offered under the terminal panel's "New…" button.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct TerminalTemplate {
+    /// The menu entry, e.g. "Claude Code".
+    pub name: String,
+    /// What to type into the new terminal's shell, e.g. "claude".
+    pub command: String,
+}
+
+// Tab bar related settings
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+pub struct TerminalTabBarContent {
+    /// Where to show the terminal tabs: in a row above the terminal, or in a vertical
+    /// list beside it.
+    ///
+    /// Default: top
+    pub placement: Option<crate::TabBarPlacement>,
+    /// Width of the vertical tab list, in pixels, when `placement` is `left` or `right`.
+    ///
+    /// Default: 160
+    pub width: Option<crate::PixelSetting>,
 }
 
 // Toolbar related settings

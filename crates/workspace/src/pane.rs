@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 use project::{DirectoryLister, Project, ProjectEntryId, ProjectPath, WorktreeId};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::{Settings, SettingsStore};
+use settings::{Settings, SettingsStore, TabBarPlacement};
 use std::{
     any::Any,
     cmp, fmt, mem,
@@ -322,6 +322,9 @@ actions!(
 
 const MAX_NAVIGATION_HISTORY_LEN: usize = 1024;
 
+const VERTICAL_TAB_BAR_RESIZE_HANDLE_SIZE: Pixels = px(6.);
+const MIN_VERTICAL_TAB_BAR_WIDTH: Pixels = px(80.);
+
 pub enum Event {
     AddItem {
         item: Box<dyn ItemHandle>,
@@ -351,6 +354,10 @@ pub enum Event {
     UserSavedItem {
         item: Box<dyn WeakItemHandle>,
         save_intent: SaveIntent,
+    },
+    /// The user dragged the edge of the vertical tab list to this width.
+    VerticalTabBarResized {
+        width: Pixels,
     },
 }
 
@@ -388,6 +395,10 @@ impl fmt::Debug for Event {
                 .finish(),
             Event::ItemPinned => f.write_str("ItemPinned"),
             Event::ItemUnpinned => f.write_str("ItemUnpinned"),
+            Event::VerticalTabBarResized { width } => f
+                .debug_struct("VerticalTabBarResized")
+                .field("width", width)
+                .finish(),
         }
     }
 }
@@ -455,6 +466,8 @@ pub struct Pane {
     welcome_page: Option<Entity<crate::welcome::WelcomePage>>,
 
     pub in_center_group: bool,
+    tab_bar_placement: TabBarPlacement,
+    vertical_tab_bar_width: Pixels,
 }
 
 pub struct ActivationHistoryEntry {
@@ -518,6 +531,18 @@ pub struct NavigationEntry {
 pub struct TagStackEntry {
     pub origin: NavigationEntry,
     pub target: NavigationEntry,
+}
+
+/// Dragging the inner edge of a pane's vertical tab list.
+#[derive(Clone)]
+struct DraggedVerticalTabBar {
+    pane: EntityId,
+}
+
+impl Render for DraggedVerticalTabBar {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
 }
 
 #[derive(Clone)]
@@ -626,6 +651,8 @@ impl Pane {
             project_item_restoration_data: HashMap::default(),
             welcome_page: None,
             in_center_group: false,
+            tab_bar_placement: TabBarPlacement::Top,
+            vertical_tab_bar_width: px(160.),
         }
     }
 
@@ -862,6 +889,19 @@ impl Pane {
         self.toolbar.update(cx, |toolbar, cx| {
             toolbar.set_can_navigate(can_navigate, cx);
         });
+        cx.notify();
+    }
+
+    /// Shows the tabs in a row above the content (the default) or in a vertical list
+    /// of the given width beside it.
+    pub fn set_tab_bar_placement(
+        &mut self,
+        placement: TabBarPlacement,
+        vertical_width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_bar_placement = placement;
+        self.vertical_tab_bar_width = vertical_width;
         cx.notify();
     }
 
@@ -2909,6 +2949,7 @@ impl Pane {
         let is_last_item = ix == self.items.len() - 1;
         let is_pinned = self.is_tab_pinned(ix);
         let position_relative_to_active_item = ix.cmp(&self.active_item_index);
+        let vertical = self.tab_bar_placement.is_vertical();
 
         let read_only_toggle = |toggleable: bool| {
             IconButton::new("toggle_read_only", IconName::FileLock)
@@ -2952,6 +2993,7 @@ impl Pane {
                 ClosePosition::Right => ui::TabCloseSide::End,
             })
             .toggle_state(is_active)
+            .vertical(vertical)
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
@@ -3000,11 +3042,13 @@ impl Pane {
                     .border_color(cx.theme().colors().drop_target_border)
                     .border_0();
 
-                if ix < dragged_tab.ix {
-                    styled_tab = styled_tab.border_l_2();
-                } else if ix > dragged_tab.ix {
-                    styled_tab = styled_tab.border_r_2();
-                }
+                styled_tab = match (ix.cmp(&dragged_tab.ix), vertical) {
+                    (cmp::Ordering::Less, false) => styled_tab.border_l_2(),
+                    (cmp::Ordering::Greater, false) => styled_tab.border_r_2(),
+                    (cmp::Ordering::Less, true) => styled_tab.border_t_2(),
+                    (cmp::Ordering::Greater, true) => styled_tab.border_b_2(),
+                    (cmp::Ordering::Equal, _) => styled_tab,
+                };
 
                 styled_tab
             })
@@ -3088,6 +3132,7 @@ impl Pane {
                 h_flex()
                     .id(("pane-tab-content", ix))
                     .gap_1()
+                    .when(vertical, |this| this.min_w_0().gap_0p5())
                     .children(if let Some(icon) = icon {
                         Some(icon)
                     } else if !capability.editable() {
@@ -3578,7 +3623,17 @@ impl Pane {
         let tab_bar_settings = TabBarSettings::get_global(cx);
         let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row;
 
-        if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
+        if self.tab_bar_placement.is_vertical() {
+            self.render_vertical_tab_bar(
+                pinned_tabs,
+                unpinned_tabs,
+                tab_count,
+                navigate_backward,
+                navigate_forward,
+                window,
+                cx,
+            )
+        } else if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
             self.render_two_row_tab_bar(
                 pinned_tabs,
                 unpinned_tabs,
@@ -3710,6 +3765,129 @@ impl Pane {
             .into_any_element()
     }
 
+    fn handle_vertical_tab_bar_drag(
+        &mut self,
+        event: &DragMoveEvent<DraggedVerticalTabBar>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.drag(cx).pane != cx.entity_id() {
+            return;
+        }
+        let pane_bounds = event.bounds;
+        let width = match self.tab_bar_placement {
+            TabBarPlacement::Left => event.event.position.x - pane_bounds.left(),
+            TabBarPlacement::Right => pane_bounds.right() - event.event.position.x,
+            TabBarPlacement::Top => return,
+        };
+        let max_width =
+            (pane_bounds.size.width - MIN_VERTICAL_TAB_BAR_WIDTH).max(MIN_VERTICAL_TAB_BAR_WIDTH);
+        let width = width.clamp(MIN_VERTICAL_TAB_BAR_WIDTH, max_width).round();
+        if width != self.vertical_tab_bar_width {
+            self.vertical_tab_bar_width = width;
+            cx.emit(Event::VerticalTabBarResized { width });
+            cx.notify();
+        }
+    }
+
+    fn render_vertical_tab_bar(
+        &mut self,
+        pinned_tabs: Vec<AnyElement>,
+        unpinned_tabs: Vec<AnyElement>,
+        tab_count: usize,
+        navigate_backward: IconButton,
+        navigate_forward: IconButton,
+        window: &mut Window,
+        cx: &mut Context<Pane>,
+    ) -> AnyElement {
+        let on_left = self.tab_bar_placement == TabBarPlacement::Left;
+        let width = self.vertical_tab_bar_width;
+        let has_header =
+            self.display_nav_history_buttons.unwrap_or_default() || self.show_tab_bar_buttons;
+        let header = has_header.then(|| {
+            self.configure_tab_bar_start(
+                TabBar::new("vertical_tab_bar_header"),
+                navigate_backward,
+                navigate_forward,
+                window,
+                cx,
+            )
+        });
+        let border_color = cx.theme().colors().border;
+
+        let resize_handle = div()
+            .id("vertical_tab_bar_resize_handle")
+            .on_drag(
+                DraggedVerticalTabBar {
+                    pane: cx.entity_id(),
+                },
+                |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                },
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .occlude()
+            .absolute()
+            .top_0()
+            .h_full()
+            .w(VERTICAL_TAB_BAR_RESIZE_HANDLE_SIZE)
+            .map(|this| {
+                let offset = -VERTICAL_TAB_BAR_RESIZE_HANDLE_SIZE / 2.;
+                if on_left {
+                    this.right(offset)
+                } else {
+                    this.left(offset)
+                }
+            })
+            .cursor_col_resize();
+
+        v_flex()
+            .id("vertical_tab_bar")
+            .debug_selector(|| "vertical_tab_bar".into())
+            .relative()
+            .w(width)
+            .h_full()
+            .flex_none()
+            .bg(cx.theme().colors().tab_bar_background)
+            .border_color(border_color)
+            .map(|this| {
+                if on_left {
+                    this.border_r_1()
+                } else {
+                    this.border_l_1()
+                }
+            })
+            .children(header)
+            .when(!pinned_tabs.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .id("pinned_tabs_column")
+                        .w_full()
+                        .flex_none()
+                        .border_b_1()
+                        .border_color(border_color)
+                        .children(pinned_tabs),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("unpinned tabs")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.tab_bar_scroll_handle)
+                    .on_scroll(cx.listener(|this, _, _, _| {
+                        this.suppress_scroll = true;
+                    }))
+                    .children(unpinned_tabs)
+                    .child(self.render_tab_bar_drop_target(tab_count, true, cx)),
+            )
+            .child(deferred(resize_handle))
+            .into_any_element()
+    }
+
     fn render_unpinned_tabs_container(
         &mut self,
         unpinned_tabs: Vec<AnyElement>,
@@ -3725,18 +3903,24 @@ impl Pane {
                 this.suppress_scroll = true;
             }))
             .children(unpinned_tabs)
-            .child(self.render_tab_bar_drop_target(tab_count, cx))
+            .child(self.render_tab_bar_drop_target(tab_count, false, cx))
     }
 
     fn render_tab_bar_drop_target(
         &self,
         tab_count: usize,
+        vertical: bool,
         cx: &mut Context<Pane>,
     ) -> impl IntoElement {
         div()
             .id("tab_bar_drop_target")
-            .min_w_6()
-            .h(Tab::container_height(cx))
+            .map(|this| {
+                if vertical {
+                    this.w_full().min_h(Tab::container_height(cx))
+                } else {
+                    this.min_w_6().h(Tab::container_height(cx))
+                }
+            })
             .flex_grow_1()
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
@@ -4454,6 +4638,7 @@ impl Render for Pane {
 
         let should_display_tab_bar = self.should_display_tab_bar.clone();
         let display_tab_bar = should_display_tab_bar(window, cx);
+        let tab_bar_placement = self.tab_bar_placement;
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };
@@ -4625,9 +4810,16 @@ impl Render for Pane {
                     cx.propagate();
                 }
             }))
-            .when(self.active_item().is_some() && display_tab_bar, |pane| {
-                pane.child((self.render_tab_bar.clone())(self, window, cx))
+            .when(tab_bar_placement.is_vertical(), |pane| {
+                pane.flex_row()
+                    .on_drag_move(cx.listener(Self::handle_vertical_tab_bar_drag))
             })
+            .when(
+                self.active_item().is_some()
+                    && display_tab_bar
+                    && tab_bar_placement != TabBarPlacement::Right,
+                |pane| pane.child((self.render_tab_bar.clone())(self, window, cx)),
+            )
             .child({
                 let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                 // main content
@@ -4732,6 +4924,12 @@ impl Render for Pane {
                             }),
                     )
             })
+            .when(
+                self.active_item().is_some()
+                    && display_tab_bar
+                    && tab_bar_placement == TabBarPlacement::Right,
+                |pane| pane.child((self.render_tab_bar.clone())(self, window, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|pane, _, window, cx| {
@@ -5784,6 +5982,51 @@ mod tests {
         assert!(
             pinned_row_bounds.is_none(),
             "pinned_tabs_row should not exist when setting is disabled"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_vertical_tab_bar_stacks_tabs_beside_content(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        assert!(
+            cx.debug_bounds("vertical_tab_bar").is_none(),
+            "tabs are on top by default"
+        );
+
+        pane.update(cx, |pane, cx| {
+            pane.set_tab_bar_placement(TabBarPlacement::Left, px(200.), cx)
+        });
+        add_labeled_item(&pane, "A", false, cx);
+        add_labeled_item(&pane, "B", false, cx);
+        cx.run_until_parked();
+
+        let bar = cx
+            .debug_bounds("vertical_tab_bar")
+            .expect("pane should show a vertical tab bar");
+        let tab_a = cx.debug_bounds("TAB-0").unwrap();
+        let tab_b = cx.debug_bounds("TAB-1").unwrap();
+        assert_eq!(tab_a.left(), tab_b.left(), "tabs share a column");
+        assert!(tab_b.top() >= tab_a.bottom(), "tab B is below tab A");
+        assert_eq!(bar.size.width, px(200.));
+        assert!(
+            tab_a.size.width > bar.size.width / 2.,
+            "tabs span the width of the list"
+        );
+
+        pane.update(cx, |pane, cx| {
+            pane.set_tab_bar_placement(TabBarPlacement::Right, px(200.), cx)
+        });
+        cx.run_until_parked();
+        let right_bar = cx.debug_bounds("vertical_tab_bar").unwrap();
+        assert!(
+            right_bar.left() > bar.left(),
+            "right placement moves the list to the other side of the content"
         );
     }
 

@@ -18,6 +18,12 @@ pub struct Toolbar {
     pub breadcrumbs: bool,
 }
 
+#[derive(Copy, Clone, Debug, Deserialize, PartialEq)]
+pub struct TabBar {
+    pub placement: settings::TabBarPlacement,
+    pub width: Pixels,
+}
+
 #[derive(Clone, Debug, Deserialize, RegisterSetting)]
 pub struct TerminalSettings {
     pub shell: Shell,
@@ -46,6 +52,10 @@ pub struct TerminalSettings {
     pub max_scroll_history_lines: Option<usize>,
     pub scroll_multiplier: f32,
     pub toolbar: Toolbar,
+    pub tab_bar: TabBar,
+    pub agent_ready_bell: bool,
+    pub header: bool,
+    pub templates: Vec<settings::TerminalTemplate>,
     pub scrollbar: ScrollbarSettings,
     pub minimum_contrast: f32,
     pub path_hyperlink_regexes: Vec<String>,
@@ -120,6 +130,16 @@ impl settings::Settings for TerminalSettings {
             toolbar: Toolbar {
                 breadcrumbs: user_content.toolbar.unwrap().breadcrumbs.unwrap(),
             },
+            tab_bar: {
+                let tab_bar = user_content.tab_bar.unwrap();
+                TabBar {
+                    placement: tab_bar.placement.unwrap(),
+                    width: tab_bar.width.unwrap().into_gpui(),
+                }
+            },
+            agent_ready_bell: user_content.agent_ready_bell.unwrap(),
+            header: user_content.header.unwrap(),
+            templates: user_content.templates.unwrap(),
             scrollbar: ScrollbarSettings {
                 show: user_content.scrollbar.unwrap().show,
             },

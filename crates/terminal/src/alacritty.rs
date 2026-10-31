@@ -1057,6 +1057,23 @@ fn find_logical_line_start(grid: &Grid<AlacCell>, current: i32, topmost: i32) ->
     line_start
 }
 
+/// The rows of the live screen (not the scrollback, wherever the view is scrolled),
+/// top to bottom, with trailing blanks trimmed.
+pub(super) fn screen_rows_text(term: &Term<ZedListener>) -> Vec<String> {
+    let grid = term.grid();
+    (0..grid.screen_lines() as i32)
+        .map(|row| {
+            let row = &grid[Line(row)];
+            let text: String = row[..Column(row.len())]
+                .iter()
+                .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+                .map(|cell| cell.c)
+                .collect();
+            text.trim_end().to_owned()
+        })
+        .collect()
+}
+
 fn row_to_string(row: &Row<AlacCell>) -> String {
     row[..Column(row.len())]
         .iter()

@@ -335,6 +335,11 @@
     "enabled": false,
     "debounce_ms": 250,
   },
+  // Where to show the buttons that switch between the panels of the left dock:
+  //   "status_bar": in the status bar (default)
+  //   "dock": in a row at the top of the dock while it is open, in the status bar
+  //     while it is closed
+  "left_dock_buttons": "status_bar",
   // Determines how snippets are sorted relative to other completion items.
   //
   // 1. Place snippets at the top of the completion list:
@@ -2193,6 +2198,31 @@
       // Example: `echo -e "\e]2;New Title\007";`
       "breadcrumbs": false,
     },
+    "tab_bar": {
+      // Where to show the terminal tabs:
+      //   "top": a row above the terminal (default)
+      //   "left": a vertical list to the left of the terminal
+      //   "right": a vertical list to the right of the terminal
+      "placement": "top",
+      // Width of the vertical tab list, in pixels, when placement is "left" or "right".
+      // Drag the inner edge of the list to change it.
+      "width": 160,
+    },
+    // Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex)
+    // finishes a turn in a terminal you are not looking at. Its tab is marked either way.
+    "agent_ready_bell": false,
+    // Whether terminals in the terminal panel show a bar above them with the session's
+    // title, its folder, its agent, and buttons to move or hide the panel and close the
+    // terminal.
+    "header": false,
+    // Commands offered under the terminal panel's "New…" button. Each opens a new
+    // terminal and runs its command in the shell, which stays when the command exits.
+    "templates": [
+      { "name": "Claude Code", "command": "claude" },
+      { "name": "Claude Code (skip permissions)", "command": "claude --dangerously-skip-permissions" },
+      { "name": "Grok", "command": "grok" },
+      { "name": "Grok (always approve)", "command": "grok --always-approve" },
+    ],
     // Scrollbar-related settings
     "scrollbar": {
       // When to show the scrollbar in the terminal.

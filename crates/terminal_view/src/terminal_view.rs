@@ -1,18 +1,21 @@
+mod badges;
 mod persistence;
 pub mod terminal_element;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 
+use collections::HashMap;
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
 };
 use gpui::{
-    Action, AnyElement, App, ClipboardEntry, Corners, DismissEvent, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, Pixels, Point as GpuiPoint, Rems, Render, ScrollEvent, Styled, Subscription,
-    Task, TaskExt, WeakEntity, actions, anchored, deferred, div,
+    Action, Animation, AnimationExt as _, AnyElement, AnyView, App, ClipboardEntry, Corners,
+    DismissEvent, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font,
+    FontWeight, Global, Hsla, KeyContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    Pixels, Point as GpuiPoint, Rems, Render, ScrollEvent, Styled, Subscription, Task, TaskExt,
+    WeakEntity, actions, anchored, deferred, div, pulsating_between,
 };
 use menu;
 use persistence::TerminalDb;
@@ -20,7 +23,8 @@ use project::{Project, ProjectEntryId, search::SearchQuery};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
-    SeedQuerySetting, Settings, SettingsStore, TerminalBell, TerminalBlink, WorkingDirectory,
+    SeedQuerySetting, Settings, SettingsStore, TerminalBell, TerminalBlink, TerminalDockPosition,
+    WorkingDirectory,
 };
 use std::{
     any::Any,
@@ -37,21 +41,22 @@ use terminal::{
     PasteText, Point, Range, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
     ScrollToBottom, ScrollToTop, Search, ShowCharacterPalette, TaskState, TaskStatus, Terminal,
     TerminalBounds, ToggleViMode,
+    agent::{AgentInfo, AgentKind, AgentPresence},
     terminal_settings::{CursorShape, TerminalSettings},
 };
 use terminal_element::TerminalElement;
-use terminal_panel::TerminalPanel;
+use terminal_panel::{TerminalPanel, ToggleAllSessions};
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
 use ui::{
-    ContextMenu, Divider, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
+    CommonAnimationExt, ContextMenu, Divider, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
     prelude::*,
     scrollbars::{self, ScrollbarVisibility},
 };
 use util::ResultExt;
 use workspace::{
-    CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal, Pane,
-    ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
+    CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal, OpenOptions,
+    Pane, ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
     item::{
         HighlightedText, Item, ItemEvent, SerializableItem, TabContentParams, TabTooltipContent,
     },
@@ -127,6 +132,79 @@ pub struct BlockContext<'a, 'b> {
     pub dimensions: TerminalBounds,
 }
 
+fn agent_logo(kind: AgentKind) -> IconName {
+    match kind {
+        AgentKind::Claude => IconName::AiClaude,
+        AgentKind::Grok => IconName::AiXAi,
+        AgentKind::Codex => IconName::AiOpenAi,
+    }
+}
+
+/// The agent's status in words: "Claude is working · 2 background tasks".
+fn agent_status_label(agent: &AgentInfo) -> Option<String> {
+    let status = agent.status;
+    let name = match status.kind {
+        AgentKind::Claude => "Claude",
+        AgentKind::Grok => "Grok",
+        AgentKind::Codex => "Codex",
+    };
+    let presence = match status.presence {
+        AgentPresence::Empty => None,
+        AgentPresence::Idle => Some(format!("{name} is idle")),
+        AgentPresence::Busy => Some(format!("{name} is working")),
+    };
+    let count = |count: u32, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(one.to_owned()),
+        count => Some(format!("{count} {many}")),
+    };
+    let parts: Vec<String> = [
+        presence,
+        count(status.loops, "1 loop", "loops"),
+        count(status.background, "1 background task", "background tasks"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The agent's badges in a row over the top of its logo:
+/// 11px icons centered on the 14px logo, overlapping its top by 4px.
+fn badge_row(names: &[String], cx: &App) -> impl IntoElement {
+    const ICON: f32 = 11.;
+    const GAP: f32 = 2.;
+    const LOGO: f32 = 14.;
+    let count = names.len() as f32;
+    let width = ICON * count + GAP * (count - 1.);
+    h_flex()
+        .absolute()
+        .bottom(px(LOGO - 4.))
+        .left(px((LOGO - width) / 2.))
+        .gap(px(GAP))
+        .children(names.iter().map(|name| {
+            let look = badges::badge_look(name);
+            Icon::new(look.icon)
+                .size(IconSize::Custom(rems_from_px(ICON)))
+                .color(look.color(cx))
+        }))
+}
+
+/// How the terminal panel shows one of its terminals.
+enum PanelPlacement {
+    /// One of the panel's tabs, shown while it is the active one.
+    Tab,
+    /// A tile of the all-sessions view; `active` for the panel's active terminal.
+    Tile { active: bool },
+}
+
+/// Per workspace, the terminal whose agent last finished a turn while you were elsewhere
+/// Its green dot pulses faster until you focus it.
+#[derive(Default)]
+struct AgentIdleAttention(HashMap<EntityId, EntityId>);
+
+impl Global for AgentIdleAttention {}
+
 ///A terminal view, maintains the PTY's file handles and communicates with the terminal
 pub struct TerminalView {
     terminal: Entity<Terminal>,
@@ -135,6 +213,8 @@ pub struct TerminalView {
     focus_handle: FocusHandle,
     //Currently using iTerm bell, show bell emoji in tab until input is received
     has_bell: bool,
+    /// The agent's presence when it last changed, to see a turn finish.
+    agent_presence: Option<AgentPresence>,
     context_menu: Option<(Entity<ContextMenu>, GpuiPoint<Pixels>, Subscription)>,
     cursor_shape: CursorShape,
     blink_manager: Entity<BlinkManager>,
@@ -292,6 +372,7 @@ impl TerminalView {
             workspace: workspace_handle,
             project,
             has_bell: false,
+            agent_presence: None,
             focus_handle,
             context_menu: None,
             cursor_shape,
@@ -577,6 +658,495 @@ impl TerminalView {
             editor.focus_handle(cx).focus(window, cx);
         });
         cx.notify();
+    }
+
+    /// A name you gave the tab, else the agent's conversation title, else the process.
+    fn tab_title(&self, agent: Option<&AgentInfo>, truncate: bool, cx: &App) -> String {
+        self.custom_title
+            .as_ref()
+            .filter(|title| !title.trim().is_empty())
+            .cloned()
+            .or_else(|| agent.and_then(|agent| agent.title.clone()))
+            .unwrap_or_else(|| self.terminal().read(cx).title(truncate))
+    }
+
+    /// The agent's logo with its status dots: an amber
+    /// dot while it works, a pulsing green one while it waits on you (with a check when
+    /// it marked its task done), a blue count of background work, and a turning ring
+    /// while Grok runs loops.
+    fn agent_icon(&self, agent: &AgentInfo, active: bool, cx: &App) -> AnyElement {
+        let status = agent.status;
+        let logo = agent_logo(status.kind);
+        let done = agent.badges.done;
+        let theme_status = cx.theme().status();
+        let on_dot = cx.theme().colors().editor_background;
+        let id = self.terminal.entity_id();
+        let dot = |size: Pixels, color: Hsla| {
+            div()
+                .absolute()
+                .top(px(-2.))
+                .right(px(-2.))
+                .size(size)
+                .rounded_full()
+                .bg(color)
+        };
+        let green = status.presence == AgentPresence::Idle
+            || (done && status.presence != AgentPresence::Busy);
+        div()
+            .relative()
+            .flex_none()
+            .child(Icon::new(logo).color(Color::Default))
+            .when(status.loops > 0, |this| {
+                this.child(
+                    div().absolute().top(px(-4.)).left(px(-4.)).child(
+                        Icon::new(IconName::LoadCircle)
+                            .size(IconSize::Custom(rems_from_px(22_f32)))
+                            .color(Color::Info)
+                            .with_keyed_rotate_animation(
+                                ElementId::Name(format!("agent-loop-{id}").into()),
+                                12,
+                            ),
+                    ),
+                )
+            })
+            .when(status.presence == AgentPresence::Busy, |this| {
+                this.child(dot(px(10.), theme_status.warning))
+            })
+            .when(green, |this| {
+                let urgent = self.has_idle_attention(cx);
+                let green_dot = dot(px(12.), theme_status.success)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(done, |this| {
+                        this.child(
+                            Icon::new(IconName::Check)
+                                .size(IconSize::Custom(rems_from_px(8_f32)))
+                                .color(Color::Custom(on_dot)),
+                        )
+                    });
+                if done && active {
+                    this.child(green_dot)
+                } else {
+                    let period = if urgent { 320 } else { 700 };
+                    this.child(
+                        green_dot.with_animation(
+                            ElementId::Name(format!("agent-idle-{id}-{period}").into()),
+                            Animation::new(Duration::from_millis(period))
+                                .repeat()
+                                .with_easing(pulsating_between(0.5, 1.)),
+                            |dot, opacity| dot.opacity(opacity),
+                        ),
+                    )
+                }
+            })
+            .when(status.background > 0, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .left(px(-2.))
+                        .h(px(14.))
+                        .min_w(px(14.))
+                        .px(px(2.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(theme_status.info)
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(on_dot)
+                        .child(status.background.to_string()),
+                )
+            })
+            .when(!agent.badges.names.is_empty(), |this| {
+                this.child(badge_row(&agent.badges.names, cx))
+            })
+            .into_any_element()
+    }
+
+    /// The tab's hover peek: the title, Grok's summary, the badges
+    /// with their names, the status, and the last prompt sent.
+    fn agent_peek(
+        &self,
+        agent: AgentInfo,
+        cx: &App,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let title = self.tab_title(Some(&agent), false, cx);
+        let badges: Vec<_> = agent
+            .badges
+            .names
+            .iter()
+            .map(|name| {
+                let look = badges::badge_look(name);
+                let color = look.color(cx);
+                (look, color)
+            })
+            .collect();
+        let extra = [
+            agent.badges.done.then(|| "Task done".to_owned()),
+            agent_status_label(&agent),
+            agent.badges.link.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        Tooltip::element(move |_, cx| {
+            v_flex()
+                .max_w(rems(24.))
+                .gap_1p5()
+                .py_0p5()
+                .child(Label::new(title.clone()).weight(FontWeight::SEMIBOLD))
+                .when_some(agent.description.clone(), |this, description| {
+                    this.child(
+                        Label::new(description)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
+                .when(!badges.is_empty(), |this| {
+                    this.child(h_flex().flex_wrap().gap_x_3().gap_y_1().children(
+                        badges.iter().map(|(look, color)| {
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Icon::new(look.icon)
+                                        .size(IconSize::Custom(rems_from_px(12_f32)))
+                                        .color(*color),
+                                )
+                                .child(Label::new(look.label.clone()).size(LabelSize::Small))
+                        }),
+                    ))
+                })
+                .when(!extra.is_empty(), |this| {
+                    this.child(
+                        Label::new(extra.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
+                .when_some(agent.last_input.clone(), |this, input| {
+                    this.child(Label::new(input).size(LabelSize::Small).buffer_font(cx))
+                })
+                .into_any_element()
+        })
+    }
+
+    /// The bar above a terminal in the terminal panel (`terminal.header`): the session's
+    /// title with its hover peek, its folder, its agent with the work it runs in the
+    /// background, and buttons to move or hide the panel, tile all terminals and close
+    /// the terminal.
+    ///
+    /// Tiles of the all-sessions view always have it, with the agent's status icon
+    /// before the title and a colored left edge: green while the agent waits on you,
+    /// the accent color on the active terminal.
+    fn render_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tile = match self.panel_placement(cx)? {
+            PanelPlacement::Tab => None,
+            PanelPlacement::Tile { active } => Some(active),
+        };
+        if tile.is_none() && !TerminalSettings::get_global(cx).header {
+            return None;
+        }
+        let terminal = self.terminal.read(cx);
+        let agent = terminal.agent();
+        let title = self.tab_title(agent.as_ref(), false, cx);
+        let folder = terminal.working_directory();
+        let peek: Box<dyn Fn(&mut Window, &mut App) -> AnyView> = match agent.clone() {
+            Some(agent) => Box::new(self.agent_peek(agent, cx)),
+            None => Box::new(Tooltip::text(title.clone())),
+        };
+        let dock = TerminalSettings::get_global(cx).dock;
+        let side = dock != TerminalDockPosition::Bottom;
+        let workspace = self.workspace.clone();
+        let focus_handle = self.focus_handle.clone();
+        let count_label = |text: String| {
+            Label::new(text)
+                .size(LabelSize::XSmall)
+                .color(Color::Info)
+                .single_line()
+        };
+        let colors = cx.theme().colors();
+        let status_colors = cx.theme().status();
+        let awaiting_input = agent
+            .as_ref()
+            .is_some_and(|agent| agent.status.presence == AgentPresence::Idle);
+        let (edge, background) = match tile {
+            Some(true) if awaiting_input => (
+                Some((px(3.), status_colors.success)),
+                status_colors.success_background,
+            ),
+            Some(true) => (
+                Some((px(2.), colors.text_accent)),
+                colors.tab_active_background,
+            ),
+            Some(false) if awaiting_input => (
+                Some((px(3.), status_colors.success)),
+                colors.panel_background,
+            ),
+            Some(false) | None => (None, colors.panel_background),
+        };
+        let status_icon = tile.map(|active| match &agent {
+            Some(agent) => self.agent_icon(agent, active, cx),
+            None => Icon::new(IconName::Terminal)
+                .size(IconSize::Small)
+                .color(Color::Muted)
+                .into_any_element(),
+        });
+
+        Some(
+            h_flex()
+                .id("terminal-header")
+                .relative()
+                .flex_none()
+                .w_full()
+                .h(px(24.))
+                .px_1()
+                .gap_1()
+                .border_b_1()
+                .border_color(colors.border)
+                .bg(background)
+                .when_some(edge, |this, (width, color)| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(width)
+                            .bg(color),
+                    )
+                })
+                .when_some(status_icon, |this, icon| {
+                    this.child(div().flex_none().ml_0p5().child(icon))
+                })
+                .child(
+                    div()
+                        .id("terminal-header-title")
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(
+                            Label::new(title)
+                                .size(LabelSize::Small)
+                                .single_line()
+                                .truncate(),
+                        )
+                        .tooltip(peek),
+                )
+                .when_some(folder, |this, folder| {
+                    let name = folder
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+                    this.child(
+                        div()
+                            .id("terminal-header-folder")
+                            .min_w_0()
+                            .max_w(relative(0.34))
+                            .overflow_hidden()
+                            .child(
+                                Label::new(name)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted)
+                                    .single_line()
+                                    .truncate(),
+                            )
+                            .tooltip(Tooltip::text(folder.to_string_lossy().into_owned())),
+                    )
+                })
+                .when_some(agent, |this, agent| {
+                    let status = agent.status;
+                    this.when(tile.is_none(), |this| {
+                        this.child(Icon::new(agent_logo(status.kind)).size(IconSize::Small))
+                    })
+                    .when(status.loops > 0, |this| {
+                        this.child(count_label(match status.loops {
+                            1 => "loop".to_owned(),
+                            loops => format!("{loops} loops"),
+                        }))
+                    })
+                    .when(status.background > 0, |this| {
+                        this.child(count_label(format!("{} bg", status.background)))
+                    })
+                })
+                .when(tile.is_none(), |this| {
+                    this.child(
+                        IconButton::new(
+                            "terminal-header-dock",
+                            if side {
+                                IconName::LucidePanelBottom
+                            } else {
+                                IconName::LucidePanelRight
+                            },
+                        )
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text(if side {
+                            "Dock Terminal at Bottom"
+                        } else {
+                            "Dock Terminal on the Right"
+                        }))
+                        .on_click({
+                            let workspace = workspace.clone();
+                            move |_, _, cx| {
+                                let Some(workspace) = workspace.upgrade() else {
+                                    return;
+                                };
+                                let fs = workspace.read(cx).app_state().fs.clone();
+                                let position = if side {
+                                    TerminalDockPosition::Bottom
+                                } else {
+                                    TerminalDockPosition::Right
+                                };
+                                settings::update_settings_file(fs, cx, move |settings, _| {
+                                    settings.terminal.get_or_insert_default().dock = Some(position);
+                                });
+                            }
+                        }),
+                    )
+                })
+                .child(
+                    IconButton::new("terminal-header-all-sessions", IconName::LucideColumns2)
+                        .icon_size(IconSize::XSmall)
+                        .toggle_state(tile.is_some())
+                        .tooltip(move |_window, cx| {
+                            Tooltip::for_action(
+                                if tile.is_some() {
+                                    "Show One Terminal"
+                                } else {
+                                    "Show All Terminals"
+                                },
+                                &ToggleAllSessions,
+                                cx,
+                            )
+                        })
+                        .on_click({
+                            let focus_handle = focus_handle.clone();
+                            move |_, window, cx| {
+                                focus_handle.dispatch_action(&ToggleAllSessions, window, cx);
+                            }
+                        }),
+                )
+                .when(tile.is_none(), |this| {
+                    this.child(
+                        IconButton::new(
+                            "terminal-header-hide",
+                            if side {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            },
+                        )
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text("Hide Terminal Panel"))
+                        .on_click(move |_, window, cx| {
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.close_panel::<TerminalPanel>(window, cx);
+                                })
+                                .ok();
+                        }),
+                    )
+                })
+                .child(
+                    IconButton::new("terminal-header-close", IconName::Close)
+                        .icon_size(IconSize::XSmall)
+                        .tooltip(Tooltip::text("Close Terminal"))
+                        .on_click(move |_, window, cx| {
+                            focus_handle.dispatch_action(
+                                &CloseActiveItem {
+                                    save_intent: None,
+                                    close_pinned: false,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// How the terminal panel shows this terminal; `None` when it is a tab of the
+    /// editor area instead.
+    fn panel_placement(&self, cx: &App) -> Option<PanelPlacement> {
+        let workspace = self.workspace.upgrade()?;
+        let panel = workspace.read(cx).panel::<TerminalPanel>(cx)?;
+        let panel = panel.read(cx);
+        let id = self.self_handle.entity_id();
+        let in_panel = panel
+            .center
+            .panes()
+            .into_iter()
+            .any(|pane| pane.read(cx).items().any(|item| item.item_id() == id));
+        if !in_panel {
+            return None;
+        }
+        Some(if panel.shows_all_sessions() {
+            PanelPlacement::Tile {
+                active: panel.is_active_terminal(id, cx),
+            }
+        } else {
+            PanelPlacement::Tab
+        })
+    }
+
+    /// Whether this is the terminal whose agent last finished a turn while you were
+    /// elsewhere; its green dot pulses faster until you focus it.
+    fn has_idle_attention(&self, cx: &App) -> bool {
+        cx.try_global::<AgentIdleAttention>()
+            .and_then(|attention| attention.0.get(&self.workspace.entity_id()))
+            == Some(&self.self_handle.entity_id())
+    }
+
+    /// The terminal that just turned green takes the
+    /// attention from any other in its workspace, unless you are looking at it.
+    fn note_idle_attention(&self, focused: bool, cx: &mut App) {
+        let workspace = self.workspace.entity_id();
+        let attention = cx.default_global::<AgentIdleAttention>();
+        if focused {
+            attention.0.remove(&workspace);
+        } else {
+            attention.0.insert(workspace, self.self_handle.entity_id());
+        }
+    }
+
+    fn clear_idle_attention(&self, cx: &mut App) -> bool {
+        if !self.has_idle_attention(cx) {
+            return false;
+        }
+        cx.default_global::<AgentIdleAttention>()
+            .0
+            .remove(&self.workspace.entity_id());
+        true
+    }
+
+    /// Opens what a finished agent left: a URL in the browser, a file in Zed.
+    fn agent_link_button(&self, link: String) -> AnyElement {
+        let workspace = self.workspace.clone();
+        IconButton::new(
+            ElementId::Name(format!("agent-link-{}", self.terminal.entity_id()).into()),
+            IconName::ArrowUpRight,
+        )
+        .icon_size(IconSize::XSmall)
+        .tooltip(Tooltip::text(format!("Open {link}")))
+        .on_click(move |_, window, cx| {
+            if link.starts_with("http://") || link.starts_with("https://") {
+                cx.open_url(&link);
+                return;
+            }
+            let path = PathBuf::from(&link);
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace
+                        .open_abs_path(path, OpenOptions::default(), window, cx)
+                        .detach_and_log_err(cx);
+                })
+                .ok();
+        })
+        .into_any_element()
     }
 
     pub fn clear_bell(&mut self, cx: &mut Context<TerminalView>) {
@@ -1276,6 +1846,22 @@ fn subscribe_for_terminal_events(
                     cx.emit(ItemEvent::UpdateTab);
                 }
 
+                Event::AgentChanged => {
+                    let presence = terminal.read(cx).agent().map(|agent| agent.status.presence);
+                    let turned_green = terminal_view.agent_presence == Some(AgentPresence::Busy)
+                        && presence == Some(AgentPresence::Idle);
+                    if turned_green {
+                        let focused = terminal_view.focus_handle.is_focused(window);
+                        terminal_view.note_idle_attention(focused, cx);
+                        if !focused && TerminalSettings::get_global(cx).agent_ready_bell {
+                            window.play_system_bell();
+                        }
+                    }
+                    terminal_view.agent_presence = presence;
+                    cx.emit(ItemEvent::UpdateTab);
+                    cx.notify();
+                }
+
                 Event::NewNavigationTarget(maybe_navigation_target) => {
                     match maybe_navigation_target
                         .as_ref()
@@ -1409,6 +1995,9 @@ impl TerminalView {
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clear_idle_attention(cx) {
+            cx.emit(ItemEvent::UpdateTab);
+        }
         self.terminal.update(cx, |terminal, _| {
             terminal.set_cursor_shape(self.cursor_shape);
             if !self.read_only {
@@ -1464,6 +2053,7 @@ impl Render for TerminalView {
         let focused = self.focus_handle.is_focused(window);
         let content_mode = self.content_mode(window, cx);
         let content_corner_radii = self.content_background_corner_radii(&content_mode, cx);
+        let header = self.render_header(cx);
 
         div()
             .id("terminal-view")
@@ -1520,7 +2110,7 @@ impl Render for TerminalView {
             )
             .child(
                 // TODO: Oddly this wrapper div is needed for TerminalElement to not steal events from the context menu
-                div()
+                v_flex()
                     .id("terminal-view-container")
                     .size_full()
                     .bg(cx.theme().colors().editor_background)
@@ -1530,9 +2120,12 @@ impl Render for TerminalView {
                             .rounded_bl(radii.bottom_left)
                             .rounded_br(radii.bottom_right)
                     })
+                    .children(header)
                     .child(
                         div()
-                            .size_full()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
                             .pt(self.content_top_padding)
                             .bg(cx.theme().colors().terminal_background)
                             .rounded_tl(content_corner_radii.top_left)
@@ -1581,6 +2174,11 @@ impl Item for TerminalView {
     type Event = ItemEvent;
 
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
+        if let Some(agent) = self.terminal().read(cx).agent() {
+            return Some(TabTooltipContent::Custom(Box::new(
+                self.agent_peek(agent, cx),
+            )));
+        }
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             let terminal = self.terminal().read(cx);
             let title = terminal.title(false);
@@ -1603,12 +2201,8 @@ impl Item for TerminalView {
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
         let terminal = self.terminal().read(cx);
-        let title = self
-            .custom_title
-            .as_ref()
-            .filter(|title| !title.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| terminal.title(true));
+        let agent = terminal.agent();
+        let title = self.tab_title(agent.as_ref(), true, cx);
 
         let (icon, icon_color, rerun_button) = match terminal.task() {
             Some(terminal_task) => match &terminal_task.status {
@@ -1632,8 +2226,13 @@ impl Item for TerminalView {
                     }
                 }
             },
-            None => (IconName::Terminal, Color::Muted, None),
+            None => (IconName::Terminal, Color::Default, None),
         };
+        let icon = match (&agent, terminal.task()) {
+            (Some(agent), None) => self.agent_icon(agent, params.selected, cx),
+            _ => Icon::new(icon).color(icon_color).into_any_element(),
+        };
+        let badges = agent.map(|agent| agent.badges).unwrap_or_default();
 
         let self_handle = self.self_handle.clone();
         h_flex()
@@ -1655,7 +2254,7 @@ impl Item for TerminalView {
                             .when(rerun_button.is_some(), |this| {
                                 this.hover(|style| style.invisible().w_0())
                             })
-                            .child(Icon::new(icon).color(icon_color)),
+                            .child(icon),
                     )
                     .when_some(rerun_button, |this, rerun_button| {
                         this.child(
@@ -1702,15 +2301,15 @@ impl Item for TerminalView {
                         )
                     }),
             )
+            .when_some(badges.link, |this, link| {
+                this.child(self.agent_link_button(link))
+            })
             .into_any()
     }
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        if let Some(custom_title) = self.custom_title.as_ref().filter(|l| !l.trim().is_empty()) {
-            return custom_title.clone().into();
-        }
-        let terminal = self.terminal().read(cx);
-        terminal.title(detail == 0).into()
+        let agent = self.terminal().read(cx).agent();
+        self.tab_title(agent.as_ref(), detail == 0, cx).into()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

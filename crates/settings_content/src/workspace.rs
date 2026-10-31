@@ -176,6 +176,34 @@ pub struct WorkspaceSettingsContent {
     /// Whether the focused panel follows the mouse location
     /// Default: false
     pub focus_follows_mouse: Option<FocusFollowsMouse>,
+    /// Where to show the buttons that switch between the panels of the left dock.
+    ///
+    /// Default: status_bar
+    pub left_dock_buttons: Option<DockButtonsPlacement>,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DockButtonsPlacement {
+    /// In the status bar, at the bottom of the window.
+    #[default]
+    StatusBar,
+    /// In a row at the top of the dock while it is open, and in the status bar while
+    /// it is closed.
+    Dock,
 }
 
 #[with_fallible_options]
@@ -555,6 +583,37 @@ pub struct TabBarSettingsContent {
     ///
     /// Default: false
     pub show_pinned_tabs_in_separate_row: Option<bool>,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TabBarPlacement {
+    /// A horizontal row of tabs above the pane's content.
+    #[default]
+    Top,
+    /// A vertical list of tabs to the left of the pane's content.
+    Left,
+    /// A vertical list of tabs to the right of the pane's content.
+    Right,
+}
+
+impl TabBarPlacement {
+    pub fn is_vertical(self) -> bool {
+        self != Self::Top
+    }
 }
 
 #[with_fallible_options]

@@ -1,3 +1,4 @@
+pub mod agent;
 mod mappings;
 
 mod alacritty;
@@ -67,11 +68,11 @@ use crate::alacritty::{
     append_text_to_term, apply_config, clear_saved_screen, content_text, display_offset,
     display_only_term_config, find_from_terminal_point, full_content_range, last_non_empty_lines,
     make_content, new_term, open_pty, pty_options, pty_term_config, resize, screen_lines,
-    scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
-    set_selection as set_term_selection, shrink_to_used, spawn_event_loop,
-    toggle_vi_mode as toggle_term_vi_mode, total_lines, update_selection as update_term_selection,
-    update_selection_to_vi_cursor, update_vi_cursor_for_scroll, used_lines, vi_goto_point,
-    vi_motion,
+    screen_rows_text, scroll_display, scroll_to_point, search_matches, selection_text,
+    set_default_cursor_style, set_selection as set_term_selection, shrink_to_used,
+    spawn_event_loop, toggle_vi_mode as toggle_term_vi_mode, total_lines,
+    update_selection as update_term_selection, update_selection_to_vi_cursor,
+    update_vi_cursor_for_scroll, used_lines, vi_goto_point, vi_motion,
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
@@ -668,6 +669,8 @@ pub fn insert_zed_terminal_env(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     TitleChanged,
+    /// The agent in the foreground, its status or its conversation title changed.
+    AgentChanged,
     BreadcrumbsChanged,
     OutputReplaced,
     CloseTerminal,
@@ -1071,6 +1074,7 @@ impl TerminalBuilder {
             },
             child_exited: None,
             keyboard_input_sent: false,
+            agent: Default::default(),
             init_command_startup_marker: None,
             init_command_startup_tx: None,
             event_loop_task: Task::ready(Ok(())),
@@ -1147,6 +1151,14 @@ impl TerminalBuilder {
             }
 
             insert_zed_terminal_env(&mut env, &version);
+            // Remote agents would write the file on the remote host, out of reach.
+            let badges_path = (!is_remote_terminal).then(agent::new_badges_path);
+            if let Some(badges_path) = &badges_path {
+                env.insert(
+                    agent::BADGES_ENV_VAR.to_string(),
+                    badges_path.to_string_lossy().into_owned(),
+                );
+            }
 
             #[derive(Default)]
             struct ShellParams {
@@ -1361,6 +1373,10 @@ impl TerminalBuilder {
                 },
                 child_exited: None,
                 keyboard_input_sent: false,
+                agent: agent::AgentTracker {
+                    badges_path,
+                    ..Default::default()
+                },
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
                 event_loop_task: Task::ready(Ok(())),
@@ -1558,6 +1574,7 @@ pub struct Terminal {
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
     keyboard_input_sent: bool,
+    agent: agent::AgentTracker,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
@@ -1701,6 +1718,7 @@ impl Terminal {
             TerminalBackendEvent::Wakeup => {
                 self.detect_init_command_startup_marker();
                 cx.emit(Event::Wakeup);
+                self.schedule_agent_scan(agent::IDLE_HOLD, cx);
 
                 if let TerminalType::Pty { info, .. } = &self.terminal_type {
                     info.emit_title_changed_if_changed(cx);
@@ -3171,6 +3189,176 @@ impl Terminal {
             .detach();
     }
 
+    /// The coding agent in the foreground (Claude Code, Grok, Codex), if any.
+    pub fn agent(&self) -> Option<agent::AgentInfo> {
+        self.agent.info()
+    }
+
+    fn foreground_agent(&self) -> Option<(agent::AgentKind, u32)> {
+        let TerminalType::Pty { info, .. } = &self.terminal_type else {
+            return None;
+        };
+        let current = info.current.read();
+        let process = current.as_ref()?;
+        let kind = agent::AgentKind::from_command(&process.name).or_else(|| {
+            process
+                .argv
+                .first()
+                .and_then(|argv0| agent::AgentKind::from_command(argv0))
+        })?;
+        Some((kind, process.pid.as_u32()))
+    }
+
+    /// Reads the agent's status off the screen after `delay`. Output keeps arriving
+    /// while an agent works, so this runs at most once per `delay` meanwhile.
+    fn schedule_agent_scan(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if self.agent.scan_task.is_some() {
+            return;
+        }
+        self.agent.scan_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                this.agent.scan_task = None;
+                this.scan_agent(cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn scan_agent(&mut self, cx: &mut Context<Self>) {
+        let foreground = self.foreground_agent();
+        let status = foreground.map(|(kind, _)| {
+            let lines = screen_rows_text(&self.term.lock_unfair());
+            agent::inspect(kind, &lines)
+        });
+        let now = Instant::now();
+        if foreground.is_some() {
+            self.refresh_agent_badges(cx);
+        }
+        match self.agent.hold.note(status, now) {
+            agent::HoldOutcome::Commit(status) => {
+                let pid = foreground.map(|(_, pid)| pid);
+                if self.agent.pid != pid {
+                    self.agent.pid = pid;
+                    self.agent.title = None;
+                    self.agent.description = None;
+                    self.agent.last_input = None;
+                    self.agent.session_id = None;
+                }
+                if let Some(pid) = pid {
+                    self.refresh_agent_title(status.kind, pid, now, cx);
+                }
+                cx.emit(Event::AgentChanged);
+            }
+            agent::HoldOutcome::Cleared => {
+                self.agent.pid = None;
+                self.agent.title = None;
+                self.agent.description = None;
+                self.agent.last_input = None;
+                self.agent.session_id = None;
+                self.agent.title_task = None;
+                self.agent.title_read_at = None;
+                cx.emit(Event::AgentChanged);
+            }
+            agent::HoldOutcome::Recheck => self.schedule_agent_scan(agent::IDLE_HOLD, cx),
+            agent::HoldOutcome::Unchanged => {}
+        }
+        if let (Some((kind, pid)), Some(read_at)) = (foreground, self.agent.title_read_at)
+            && self.agent.pid == Some(pid)
+            && now.duration_since(read_at) >= agent::TITLE_REFRESH
+        {
+            self.refresh_agent_title(kind, pid, now, cx);
+        }
+    }
+
+    /// Read when the status changes, and every [`agent::TITLE_REFRESH`] while the agent
+    /// draws, since it names the conversation during a turn.
+    fn refresh_agent_title(
+        &mut self,
+        kind: agent::AgentKind,
+        pid: u32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent.title_read_at = Some(now);
+        let reader = self.agent.title_reader.clone();
+        let read = cx.background_spawn(async move { reader.lock().read(kind, pid) });
+        self.agent.title_task = Some(cx.spawn(async move |this, cx| {
+            let conversation = read.await;
+            this.update(cx, |this, cx| {
+                let changed = this.agent.title != conversation.title
+                    || this.agent.description != conversation.description
+                    || this.agent.last_input != conversation.last_input
+                    || this.agent.session_id != conversation.session_id;
+                if this.agent.pid == Some(pid) && changed {
+                    // A new prompt takes the done mark of the task before it off.
+                    if this.agent.last_input.is_some()
+                        && this.agent.last_input != conversation.last_input
+                    {
+                        this.clear_agent_done();
+                    }
+                    this.agent.title = conversation.title;
+                    this.agent.description = conversation.description;
+                    this.agent.last_input = conversation.last_input;
+                    this.agent.session_id = conversation.session_id;
+                    cx.emit(Event::AgentChanged);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the badge file the agent writes with `zed-term-badge`. Runs with each
+    /// scan, so badges show while the agent works, not only when its turn ends.
+    fn refresh_agent_badges(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.agent.badges_path.clone() else {
+            return;
+        };
+        if self.agent.badges_task.is_some() {
+            return;
+        }
+        let read = cx.background_spawn(async move {
+            std::fs::read(&path)
+                .ok()
+                .and_then(|contents| serde_json::from_slice::<agent::BadgeFile>(&contents).ok())
+                .unwrap_or_default()
+        });
+        self.agent.badges_task = Some(cx.spawn(async move |this, cx| {
+            let badges = read.await;
+            this.update(cx, |this, cx| {
+                this.agent.badges_task = None;
+                if this.agent.badges != badges {
+                    this.agent.badges = badges;
+                    cx.emit(Event::AgentChanged);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Sending the next prompt takes the done mark (and its link) off.
+    fn clear_agent_done(&mut self) {
+        let Some(path) = self.agent.badges_path.clone() else {
+            return;
+        };
+        if !self.agent.badges.done {
+            return;
+        }
+        self.agent.badges.done = false;
+        self.agent.badges.link.clear();
+        let badges = self.agent.badges.clone();
+        self.background_executor
+            .spawn(async move {
+                let written = serde_json::to_vec(&badges)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|contents| Ok(std::fs::write(&path, contents)?));
+                if let Err(error) = written {
+                    log::warn!("clearing the done mark in {path:?}: {error}");
+                }
+            })
+            .detach();
+    }
+
     pub fn pid(&self) -> Option<sysinfo::Pid> {
         match &self.terminal_type {
             TerminalType::Pty { info, .. } => info.pid(),
@@ -3485,6 +3673,9 @@ impl Drop for Terminal {
             subprocess.kill();
         }
         self.release_pty_resources();
+        if let Some(badges_path) = self.agent.badges_path.take() {
+            std::fs::remove_file(badges_path).ok();
+        }
     }
 }
 

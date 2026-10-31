@@ -347,6 +347,8 @@ pub(crate) struct SerializedTerminalPanel {
     pub items: SerializedItems,
     // A deprecated field, kept for backwards compatibility for the code before terminal splits were introduced.
     pub active_item_id: Option<u64>,
+    #[serde(default)]
+    pub all_sessions: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

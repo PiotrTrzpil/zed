@@ -47,6 +47,7 @@ pub struct WorkspaceSettings {
     pub zoomed_padding: bool,
     pub window_decorations: settings::WindowDecorations,
     pub focus_follows_mouse: FocusFollowsMouse,
+    pub left_dock_buttons: settings::DockButtonsPlacement,
 }
 
 #[cfg(target_os = "macos")]
@@ -166,6 +167,7 @@ impl Settings for WorkspaceSettings {
                         .unwrap_or(250),
                 ),
             },
+            left_dock_buttons: workspace.left_dock_buttons.unwrap(),
         }
     }
 }

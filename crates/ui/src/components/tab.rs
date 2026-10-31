@@ -35,6 +35,7 @@ pub struct Tab {
     selected: bool,
     position: TabPosition,
     close_side: TabCloseSide,
+    vertical: bool,
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
@@ -50,6 +51,7 @@ impl Tab {
             selected: false,
             position: TabPosition::First,
             close_side: TabCloseSide::End,
+            vertical: false,
             start_slot: None,
             end_slot: None,
             children: SmallVec::new(),
@@ -63,6 +65,12 @@ impl Tab {
 
     pub fn close_side(mut self, close_side: TabCloseSide) -> Self {
         self.close_side = close_side;
+        self
+    }
+
+    /// Renders the tab as a full-width row of a vertical tab list.
+    pub fn vertical(mut self, vertical: bool) -> Self {
+        self.vertical = vertical;
         self
     }
 
@@ -124,6 +132,10 @@ impl RenderOnce for Tab {
             ),
         };
 
+        let (has_start_slot, has_end_slot) = match self.close_side {
+            TabCloseSide::End => (self.start_slot.is_some(), self.end_slot.is_some()),
+            TabCloseSide::Start => (self.end_slot.is_some(), self.start_slot.is_some()),
+        };
         let (start_slot, end_slot) = {
             let start_slot = h_flex()
                 .size(START_TAB_SLOT_SIZE)
@@ -140,6 +152,43 @@ impl RenderOnce for Tab {
                 TabCloseSide::Start => (end_slot, start_slot),
             }
         };
+
+        if self.vertical {
+            return self
+                .div
+                .w_full()
+                .flex_none()
+                .h(Tab::container_height(cx))
+                .map(|this| {
+                    if self.selected {
+                        this.bg(tab_bg)
+                    } else {
+                        this.hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
+                    }
+                })
+                .cursor_pointer()
+                .child(
+                    // Tight on purpose: a side list is narrow, so the title gets the width
+                    h_flex()
+                        .group("")
+                        .relative()
+                        .size_full()
+                        .px_0p5()
+                        .gap_0p5()
+                        .text_color(text_color)
+                        .when(has_start_slot, |this| this.child(start_slot.flex_none()))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .children(self.children),
+                        )
+                        .when(has_end_slot, |this| this.child(end_slot.flex_none())),
+                );
+        }
 
         self.div
             .h(Tab::container_height(cx))

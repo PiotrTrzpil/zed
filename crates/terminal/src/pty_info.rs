@@ -67,6 +67,7 @@ impl ProcessIdGetter {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProcessInfo {
+    pub(crate) pid: Pid,
     pub(crate) name: String,
     pub(crate) cwd: PathBuf,
     pub(crate) argv: Vec<String>,
@@ -179,6 +180,7 @@ impl PtyProcessInfo {
         let cwd = process.cwd().map_or(PathBuf::new(), |p| p.to_owned());
 
         let info = ProcessInfo {
+            pid: process.pid(),
             name: process.name().to_str()?.to_owned(),
             cwd,
             argv: process

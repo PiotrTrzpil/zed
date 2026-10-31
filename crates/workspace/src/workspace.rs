@@ -48,7 +48,9 @@ use client::{
     proto::{self, ErrorCode, PanelId, PeerId},
 };
 use collections::{HashMap, HashSet, TypeIdHashMap, hash_map};
-use dock::{Dock, DockPosition, PanelButtons, PanelHandle, RESIZE_HANDLE_SIZE};
+use dock::{
+    Dock, DockPosition, PanelButtons, PanelButtonsLocation, PanelHandle, RESIZE_HANDLE_SIZE,
+};
 use fs::Fs;
 use futures::{
     Future, FutureExt, StreamExt,
@@ -1583,6 +1585,7 @@ pub struct Workspace {
     maximized_pane: Option<WeakEntity<Pane>>,
     center: PaneGroup,
     left_dock: Entity<Dock>,
+    left_dock_header_buttons: Entity<PanelButtons>,
     bottom_dock: Entity<Dock>,
     right_dock: Entity<Dock>,
     panes: Vec<Entity<Pane>>,
@@ -1969,9 +1972,14 @@ impl Workspace {
         let left_dock = Dock::new(DockPosition::Left, modal_layer.clone(), window, cx);
         let bottom_dock = Dock::new(DockPosition::Bottom, modal_layer.clone(), window, cx);
         let right_dock = Dock::new(DockPosition::Right, modal_layer.clone(), window, cx);
-        let left_dock_buttons = cx.new(|cx| PanelButtons::new(left_dock.clone(), cx));
-        let bottom_dock_buttons = cx.new(|cx| PanelButtons::new(bottom_dock.clone(), cx));
-        let right_dock_buttons = cx.new(|cx| PanelButtons::new(right_dock.clone(), cx));
+        let left_dock_buttons =
+            cx.new(|cx| PanelButtons::new(left_dock.clone(), PanelButtonsLocation::StatusBar, cx));
+        let left_dock_header_buttons =
+            cx.new(|cx| PanelButtons::new(left_dock.clone(), PanelButtonsLocation::DockHeader, cx));
+        let bottom_dock_buttons = cx
+            .new(|cx| PanelButtons::new(bottom_dock.clone(), PanelButtonsLocation::StatusBar, cx));
+        let right_dock_buttons =
+            cx.new(|cx| PanelButtons::new(right_dock.clone(), PanelButtonsLocation::StatusBar, cx));
         let multi_workspace = window
             .root::<MultiWorkspace>()
             .flatten()
@@ -2105,6 +2113,7 @@ impl Workspace {
             notifications: Notifications::default(),
             suppressed_notifications: HashSet::default(),
             left_dock,
+            left_dock_header_buttons,
             bottom_dock,
             right_dock,
             _panels_task: None,
@@ -6393,7 +6402,9 @@ impl Workspace {
                 }
                 cx.notify();
             }
-            pane::Event::ItemPinned | pane::Event::ItemUnpinned => {}
+            pane::Event::ItemPinned
+            | pane::Event::ItemUnpinned
+            | pane::Event::VerticalTabBarResized { .. } => {}
         }
 
         if serialize_workspace {
@@ -8890,7 +8901,29 @@ impl Workspace {
             .flex()
             .overflow_hidden()
             .flex_none()
-            .child(dock.clone())
+            .map(|this| {
+                let header_location = PanelButtonsLocation::for_dock(dock.read(cx), cx);
+                if position == DockPosition::Left
+                    && header_location == PanelButtonsLocation::DockHeader
+                {
+                    this.flex_col()
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .w_full()
+                                .h(ui::Tab::container_height(cx))
+                                .px_1()
+                                .bg(cx.theme().colors().panel_background)
+                                .border_r_1()
+                                .border_b_1()
+                                .border_color(cx.theme().colors().border)
+                                .child(self.left_dock_header_buttons.clone()),
+                        )
+                        .child(div().flex_1().min_h_0().w_full().child(dock.clone()))
+                } else {
+                    this.child(dock.clone())
+                }
+            })
             .children(leader_border);
 
         // Apply sizing only when the dock is open. When closed the dock is still

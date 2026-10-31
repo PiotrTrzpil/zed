@@ -14,7 +14,7 @@ use gpui::{
     px,
 };
 use serde::{Deserialize, Serialize};
-use settings::{Settings, SettingsStore, TerminalDockPosition};
+use settings::{DockButtonsPlacement, Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
     ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
@@ -388,7 +388,29 @@ struct PanelEntry {
 
 pub struct PanelButtons {
     dock: Entity<Dock>,
+    location: PanelButtonsLocation,
     _settings_subscription: Subscription,
+}
+
+/// Where a set of panel buttons is mounted. The left dock has one set in each place,
+/// and `left_dock_buttons` decides which of them shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PanelButtonsLocation {
+    StatusBar,
+    DockHeader,
+}
+
+impl PanelButtonsLocation {
+    pub fn for_dock(dock: &Dock, cx: &App) -> Self {
+        if dock.position == DockPosition::Left
+            && dock.is_open
+            && WorkspaceSettings::get_global(cx).left_dock_buttons == DockButtonsPlacement::Dock
+        {
+            Self::DockHeader
+        } else {
+            Self::StatusBar
+        }
+    }
 }
 
 pub(crate) const PANEL_SIZE_STATE_KEY: &str = "dock_panel_size";
@@ -1383,11 +1405,12 @@ impl Render for Dock {
 }
 
 impl PanelButtons {
-    pub fn new(dock: Entity<Dock>, cx: &mut Context<Self>) -> Self {
+    pub fn new(dock: Entity<Dock>, location: PanelButtonsLocation, cx: &mut Context<Self>) -> Self {
         cx.observe(&dock, |_, _, cx| cx.notify()).detach();
         let settings_subscription = cx.observe_global::<SettingsStore>(|_, cx| cx.notify());
         Self {
             dock,
+            location,
             _settings_subscription: settings_subscription,
         }
     }
@@ -1396,11 +1419,16 @@ impl PanelButtons {
 impl Render for PanelButtons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dock = self.dock.read(cx);
+        if PanelButtonsLocation::for_dock(dock, cx) != self.location {
+            return div().into_any_element();
+        }
+        let in_dock_header = self.location == PanelButtonsLocation::DockHeader;
         let active_index = dock.active_panel_index;
         let is_open = dock.is_open;
         let dock_position = dock.position;
 
         let (menu_anchor, menu_attach) = match dock.position {
+            DockPosition::Left if in_dock_header => (Anchor::TopLeft, Anchor::BottomLeft),
             DockPosition::Left => (Anchor::BottomLeft, Anchor::TopLeft),
             DockPosition::Bottom | DockPosition::Right => (Anchor::BottomRight, Anchor::TopRight),
         };
@@ -1575,18 +1603,22 @@ impl Render for PanelButtons {
 
         let has_buttons = !buttons.is_empty();
 
+        let has_dividers = has_buttons && !in_dock_header;
+
         h_flex()
             .gap_1()
             .when(
-                has_buttons
+                has_dividers
                     && (dock.position == DockPosition::Bottom
                         || dock.position == DockPosition::Right),
                 |this| this.child(Divider::vertical().color(DividerColor::Border)),
             )
             .children(buttons)
-            .when(has_buttons && dock.position == DockPosition::Left, |this| {
-                this.child(Divider::vertical().color(DividerColor::Border))
-            })
+            .when(
+                has_dividers && dock.position == DockPosition::Left,
+                |this| this.child(Divider::vertical().color(DividerColor::Border)),
+            )
+            .into_any_element()
     }
 }
 
