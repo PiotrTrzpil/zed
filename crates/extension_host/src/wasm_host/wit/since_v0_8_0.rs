@@ -925,6 +925,129 @@ impl slash_command::Host for WasmState {}
 #[async_trait]
 impl context_server::Host for WasmState {}
 
+#[async_trait]
+impl terminal_agent::Host for WasmState {}
+
+impl From<terminal_agent::TerminalAgentPresence> for extension::TerminalAgentPresence {
+    fn from(value: terminal_agent::TerminalAgentPresence) -> Self {
+        match value {
+            terminal_agent::TerminalAgentPresence::Empty => Self::Empty,
+            terminal_agent::TerminalAgentPresence::Idle => Self::Idle,
+            terminal_agent::TerminalAgentPresence::Busy => Self::Busy,
+        }
+    }
+}
+
+impl From<extension::TerminalAgentPresence> for terminal_agent::TerminalAgentPresence {
+    fn from(value: extension::TerminalAgentPresence) -> Self {
+        match value {
+            extension::TerminalAgentPresence::Empty => Self::Empty,
+            extension::TerminalAgentPresence::Idle => Self::Idle,
+            extension::TerminalAgentPresence::Busy => Self::Busy,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalAgentStatus> for extension::TerminalAgentStatus {
+    fn from(value: terminal_agent::TerminalAgentStatus) -> Self {
+        Self {
+            presence: value.presence.into(),
+            background: value.background,
+            loops: value.loops,
+            status_label: value.status_label,
+        }
+    }
+}
+
+impl From<extension::TerminalAgentStatus> for terminal_agent::TerminalAgentStatus {
+    fn from(value: extension::TerminalAgentStatus) -> Self {
+        Self {
+            presence: value.presence.into(),
+            background: value.background,
+            loops: value.loops,
+            status_label: value.status_label,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalAgentConversation> for extension::TerminalAgentConversation {
+    fn from(value: terminal_agent::TerminalAgentConversation) -> Self {
+        Self {
+            session_id: value.session_id,
+            title: value.title,
+            description: value.description,
+            last_input: value.last_input,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalBadgeStyle> for extension::TerminalBadgeStyle {
+    fn from(value: terminal_agent::TerminalBadgeStyle) -> Self {
+        Self {
+            icon: value.icon,
+            color: value.color,
+            label: value.label,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalIconOverlayPosition> for extension::TerminalIconOverlayPosition {
+    fn from(value: terminal_agent::TerminalIconOverlayPosition) -> Self {
+        match value {
+            terminal_agent::TerminalIconOverlayPosition::TopLeft => Self::TopLeft,
+            terminal_agent::TerminalIconOverlayPosition::TopRight => Self::TopRight,
+            terminal_agent::TerminalIconOverlayPosition::BottomLeft => Self::BottomLeft,
+            terminal_agent::TerminalIconOverlayPosition::BottomRight => Self::BottomRight,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalIconOverlayKind> for extension::TerminalIconOverlayKind {
+    fn from(value: terminal_agent::TerminalIconOverlayKind) -> Self {
+        match value {
+            terminal_agent::TerminalIconOverlayKind::Dot(size) => Self::Dot(size),
+            terminal_agent::TerminalIconOverlayKind::CheckDot(size) => Self::CheckDot(size),
+            terminal_agent::TerminalIconOverlayKind::Pill(text) => Self::Pill(text),
+            terminal_agent::TerminalIconOverlayKind::Spinner(size) => Self::Spinner(size),
+            terminal_agent::TerminalIconOverlayKind::Icon(icon) => Self::Icon(icon),
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalIconOverlay> for extension::TerminalIconOverlay {
+    fn from(value: terminal_agent::TerminalIconOverlay) -> Self {
+        Self {
+            position: value.position.into(),
+            kind: value.kind.into(),
+            color: value.color,
+            pulse_ms: value.pulse_ms,
+            urgent_pulse_ms: value.urgent_pulse_ms,
+            stop_pulse_when_active: value.stop_pulse_when_active,
+        }
+    }
+}
+
+impl From<extension::TerminalAgentIconContext> for terminal_agent::TerminalAgentIconContext {
+    fn from(value: extension::TerminalAgentIconContext) -> Self {
+        Self {
+            agent_id: value.agent_id,
+            status: value.status.into(),
+            badges: value.badges,
+            done: value.done,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalIconStyle> for extension::TerminalIconStyle {
+    fn from(value: terminal_agent::TerminalIconStyle) -> Self {
+        Self {
+            icon: value.icon,
+            overlays: value.overlays.into_iter().map(Into::into).collect(),
+            badges: value.badges.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 impl dap::Host for WasmState {
     async fn resolve_tcp_template(
         &mut self,

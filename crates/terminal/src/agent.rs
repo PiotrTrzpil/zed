@@ -8,14 +8,21 @@
 mod claude;
 mod codex;
 mod grok;
-pub(crate) mod sessions;
+pub mod sessions;
 
 use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
+use collections::{HashMap, HashSet};
+use futures::future::BoxFuture;
+use gpui::SharedString;
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 /// How often a running agent's title is read again. Agents title a conversation during
@@ -26,31 +33,61 @@ pub(crate) const TITLE_REFRESH: Duration = Duration::from_secs(1);
 /// steps of a turn, and a frame without the spinner should not flash the tab idle.
 pub(crate) const IDLE_HOLD: Duration = Duration::from_millis(300);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+fn intern_str(value: &str) -> &'static str {
+    static INTERNED: LazyLock<RwLock<HashSet<&'static str>>> =
+        LazyLock::new(|| RwLock::new(HashSet::default()));
+    if let Some(&existing) = INTERNED.read().get(value) {
+        return existing;
+    }
+    let mut guard = INTERNED.write();
+    if let Some(&existing) = guard.get(value) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(value.to_owned().into_boxed_str());
+    guard.insert(leaked);
+    leaked
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     Claude,
     Grok,
     Codex,
+    Custom(&'static str),
 }
 
 impl AgentKind {
+    pub fn from_id(id: &str) -> Self {
+        match id.trim().to_lowercase().as_str() {
+            "claude" => Self::Claude,
+            "grok" => Self::Grok,
+            "codex" => Self::Codex,
+            other => Self::Custom(intern_str(other)),
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Grok => "grok",
+            Self::Codex => "codex",
+            Self::Custom(id) => id,
+        }
+    }
+
     /// The agent a process name or `argv[0]` names. Shells and other tools are `None`.
     ///
     /// The native Claude Code install runs a binary named after its version
     /// (`2.1.283`), so callers pass `argv[0]` too. macOS truncates process names to
     /// 15 characters (`grok-1.0.5-maco`), which a prefix match still catches.
     pub fn from_command(command: &str) -> Option<Self> {
-        let base = command
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(command)
-            .trim()
-            .trim_start_matches('-')
-            .to_lowercase();
-        let base = base
-            .strip_suffix(".exe")
-            .or_else(|| base.strip_suffix(".bin"))
-            .unwrap_or(&base);
+        let base = normalize_command_base(command);
+        if base.is_empty() {
+            return None;
+        }
+        if let Some(kind) = TerminalAgentRegistry::detect_from_manifests(&base) {
+            return Some(kind);
+        }
         if base.starts_with("grok") {
             Some(Self::Grok)
         } else if base.starts_with("claude") {
@@ -63,12 +100,42 @@ impl AgentKind {
     }
 
     pub fn label(self) -> &'static str {
+        if let Some(label) = TerminalAgentRegistry::agent_label(self) {
+            return label;
+        }
         match self {
             Self::Claude => "Claude Code",
             Self::Grok => "Grok",
             Self::Codex => "Codex",
+            Self::Custom(id) => id,
         }
     }
+
+    pub fn short_label(self) -> &'static str {
+        if let Some(label) = TerminalAgentRegistry::agent_label(self) {
+            return label;
+        }
+        match self {
+            Self::Claude => "Claude",
+            Self::Grok => "Grok",
+            Self::Codex => "Codex",
+            Self::Custom(id) => id,
+        }
+    }
+}
+
+fn normalize_command_base(command: &str) -> String {
+    let base = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .trim()
+        .trim_start_matches('-')
+        .to_lowercase();
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".bin"))
+        .unwrap_or(&base)
+        .to_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,8 +177,326 @@ pub fn inspect(kind: AgentKind, lines: &[String]) -> AgentStatus {
         AgentKind::Claude => claude::detect(lines),
         AgentKind::Grok => grok::detect(lines),
         AgentKind::Codex => codex::detect(lines),
+        AgentKind::Custom(_) => None,
     };
     detected.unwrap_or_else(|| AgentStatus::new(kind, AgentPresence::Empty))
+}
+
+/// How an icon is sourced: either a built-in Zed icon name or an external SVG path on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentIconSource {
+    Named(SharedString),
+    ExternalSvg(SharedString),
+}
+
+impl AgentIconSource {
+    pub fn from_extension_str(icon: &str, extension_dir: &Path) -> Self {
+        let trimmed = icon.trim();
+        if trimmed.ends_with(".svg") || trimmed.contains('/') || trimmed.contains('\\') {
+            let path = Path::new(trimmed);
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                extension_dir.join(path)
+            };
+            Self::ExternalSvg(resolved.to_string_lossy().into_owned().into())
+        } else {
+            Self::Named(trimmed.to_owned().into())
+        }
+    }
+}
+
+/// Visual style for a badge pinned on a terminal tab, provided by an extension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentBadgeStyle {
+    pub icon: AgentIconSource,
+    pub color: SharedString,
+    pub label: SharedString,
+}
+
+/// Corner position for an overlay on a terminal tab's agent icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentIconOverlayPosition {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// The visual shape of an overlay on a terminal tab's agent icon.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentIconOverlayKind {
+    Dot(f32),
+    CheckDot(f32),
+    Pill(SharedString),
+    Spinner(f32),
+    Icon(AgentIconSource),
+}
+
+/// An overlay rendered on top of the terminal tab's agent icon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentIconOverlay {
+    pub position: AgentIconOverlayPosition,
+    pub kind: AgentIconOverlayKind,
+    pub color: SharedString,
+    pub pulse_ms: Option<u32>,
+    pub urgent_pulse_ms: Option<u32>,
+    pub stop_pulse_when_active: bool,
+}
+
+/// Custom visual style for a terminal tab's agent icon, status overlays, and badges.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentIconStyle {
+    pub icon: Option<AgentIconSource>,
+    pub overlays: Vec<AgentIconOverlay>,
+    pub badges: Vec<AgentBadgeStyle>,
+}
+
+/// Metadata declared for a terminal coding agent in `extension.toml`.
+#[derive(Clone, Debug)]
+pub struct TerminalAgentDescriptor {
+    pub kind: AgentKind,
+    pub name: Option<&'static str>,
+    pub commands: Vec<String>,
+    pub icon: Option<AgentIconSource>,
+}
+
+impl TerminalAgentDescriptor {
+    pub fn new(
+        id: &str,
+        name: Option<String>,
+        commands: Vec<String>,
+        icon: Option<AgentIconSource>,
+    ) -> Self {
+        Self {
+            kind: AgentKind::from_id(id),
+            name: name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(intern_str),
+            commands: commands
+                .into_iter()
+                .map(|command| normalize_command_base(&command))
+                .filter(|command| !command.is_empty())
+                .collect(),
+            icon,
+        }
+    }
+}
+
+/// Result of inspecting a terminal screen via a WASM extension.
+#[derive(Clone, Debug)]
+pub struct TerminalAgentInspection {
+    pub status: AgentStatus,
+    pub status_label: Option<SharedString>,
+}
+
+/// Provider bridging a loaded WASM extension to the terminal agent subsystem.
+pub trait TerminalAgentExtensionProvider: Send + Sync + 'static {
+    fn extension_id(&self) -> &Arc<str>;
+
+    fn detect_agent(
+        &self,
+        command: String,
+        argv: Vec<String>,
+    ) -> BoxFuture<'static, Option<AgentKind>>;
+
+    fn inspect_agent(
+        &self,
+        kind: AgentKind,
+        lines: Vec<String>,
+    ) -> BoxFuture<'static, Option<TerminalAgentInspection>>;
+
+    fn agent_conversation(
+        &self,
+        kind: AgentKind,
+        pid: u32,
+    ) -> BoxFuture<'static, Option<sessions::Conversation>>;
+
+    fn style_agent_icon(
+        &self,
+        kind: AgentKind,
+        status: AgentStatus,
+        status_label: Option<String>,
+        badges: Vec<String>,
+        done: bool,
+    ) -> BoxFuture<'static, Option<AgentIconStyle>>;
+
+    fn badge_style(&self, badge_name: String) -> BoxFuture<'static, Option<AgentBadgeStyle>>;
+}
+
+struct RegisteredTerminalAgentExtension {
+    extension_id: Arc<str>,
+    provider: Arc<dyn TerminalAgentExtensionProvider>,
+    descriptors: Vec<TerminalAgentDescriptor>,
+}
+
+#[derive(Default)]
+struct TerminalAgentRegistryState {
+    extensions: Vec<RegisteredTerminalAgentExtension>,
+}
+
+static TERMINAL_AGENT_REGISTRY: LazyLock<RwLock<TerminalAgentRegistryState>> =
+    LazyLock::new(|| RwLock::new(TerminalAgentRegistryState::default()));
+
+/// Global registry of WASM extensions that detect, inspect, or style terminal coding agents.
+pub struct TerminalAgentRegistry;
+
+impl TerminalAgentRegistry {
+    pub fn register_extension(
+        extension_id: Arc<str>,
+        provider: Arc<dyn TerminalAgentExtensionProvider>,
+        descriptors: Vec<TerminalAgentDescriptor>,
+    ) {
+        let mut state = TERMINAL_AGENT_REGISTRY.write();
+        state
+            .extensions
+            .retain(|entry| entry.extension_id != extension_id);
+        state.extensions.push(RegisteredTerminalAgentExtension {
+            extension_id,
+            provider,
+            descriptors,
+        });
+    }
+
+    pub fn unregister_extension(extension_id: &str) {
+        let mut state = TERMINAL_AGENT_REGISTRY.write();
+        state
+            .extensions
+            .retain(|entry| entry.extension_id.as_ref() != extension_id);
+    }
+
+    pub fn has_extensions() -> bool {
+        !TERMINAL_AGENT_REGISTRY.read().extensions.is_empty()
+    }
+
+    pub fn detect_from_manifests(base_command: &str) -> Option<AgentKind> {
+        let state = TERMINAL_AGENT_REGISTRY.read();
+        for extension in state.extensions.iter().rev() {
+            for descriptor in &extension.descriptors {
+                let matched = descriptor.commands.iter().any(|prefix| {
+                    base_command == prefix || base_command.starts_with(prefix.as_str())
+                });
+                if matched {
+                    return Some(descriptor.kind);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn agent_label(kind: AgentKind) -> Option<&'static str> {
+        let state = TERMINAL_AGENT_REGISTRY.read();
+        for extension in state.extensions.iter().rev() {
+            for descriptor in &extension.descriptors {
+                if descriptor.kind == kind
+                    && let Some(name) = descriptor.name
+                {
+                    return Some(name);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn manifest_icon(kind: AgentKind) -> Option<AgentIconSource> {
+        let state = TERMINAL_AGENT_REGISTRY.read();
+        for extension in state.extensions.iter().rev() {
+            for descriptor in &extension.descriptors {
+                if descriptor.kind == kind
+                    && let Some(icon) = &descriptor.icon
+                {
+                    return Some(icon.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn providers() -> Vec<Arc<dyn TerminalAgentExtensionProvider>> {
+        TERMINAL_AGENT_REGISTRY
+            .read()
+            .extensions
+            .iter()
+            .rev()
+            .map(|entry| entry.provider.clone())
+            .collect()
+    }
+
+    pub async fn detect_agent(command: String, argv: Vec<String>) -> Option<AgentKind> {
+        for provider in Self::providers() {
+            if let Some(kind) = provider.detect_agent(command.clone(), argv.clone()).await {
+                return Some(kind);
+            }
+        }
+        None
+    }
+
+    pub async fn inspect_agent(
+        kind: AgentKind,
+        lines: Vec<String>,
+    ) -> Option<TerminalAgentInspection> {
+        for provider in Self::providers() {
+            if let Some(inspection) = provider.inspect_agent(kind, lines.clone()).await {
+                return Some(inspection);
+            }
+        }
+        None
+    }
+
+    pub async fn agent_conversation(kind: AgentKind, pid: u32) -> Option<sessions::Conversation> {
+        for provider in Self::providers() {
+            if let Some(conversation) = provider.agent_conversation(kind, pid).await {
+                return Some(conversation);
+            }
+        }
+        None
+    }
+
+    pub async fn style_agent_icon(
+        kind: AgentKind,
+        status: AgentStatus,
+        status_label: Option<String>,
+        badges: Vec<String>,
+        done: bool,
+    ) -> Option<AgentIconStyle> {
+        for provider in Self::providers() {
+            if let Some(style) = provider
+                .style_agent_icon(
+                    kind,
+                    status,
+                    status_label.clone(),
+                    badges.clone(),
+                    done,
+                )
+                .await
+            {
+                return Some(style);
+            }
+        }
+        None
+    }
+
+    pub async fn badge_styles(badge_names: Vec<String>) -> HashMap<String, AgentBadgeStyle> {
+        let providers = Self::providers();
+        let mut resolved = HashMap::default();
+        if providers.is_empty() {
+            return resolved;
+        }
+        for name in badge_names {
+            if resolved.contains_key(&name) {
+                continue;
+            }
+            for provider in &providers {
+                if let Some(style) = provider.badge_style(name.clone()).await {
+                    resolved.insert(name, style);
+                    break;
+                }
+            }
+        }
+        resolved
+    }
 }
 
 /// Whether going from `from` to `to` is a step down that has to hold for
@@ -168,9 +553,11 @@ pub struct AgentBadges {
 }
 
 /// The agent in a terminal's foreground, as its tab shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentInfo {
     pub status: AgentStatus,
+    /// Optional custom status line from an extension.
+    pub status_label: Option<SharedString>,
     /// The conversation's title, once the agent has given it one.
     pub title: Option<String>,
     /// Grok's summary of its last turn.
@@ -178,6 +565,12 @@ pub struct AgentInfo {
     /// The last prompt sent to the agent, from its transcript (Claude).
     pub last_input: Option<String>,
     pub badges: AgentBadges,
+    /// Optional icon registered for this agent in an extension manifest.
+    pub manifest_icon: Option<AgentIconSource>,
+    /// Optional custom icon/overlay/badge style computed by a WASM extension.
+    pub icon_style: Option<AgentIconStyle>,
+    /// Per-badge style overrides from WASM extensions.
+    pub badge_styles: HashMap<String, AgentBadgeStyle>,
 }
 
 /// Per-terminal agent state: the status on show, the scan that updates it, and the
@@ -186,6 +579,8 @@ pub struct AgentInfo {
 pub(crate) struct AgentTracker {
     pub(crate) hold: StatusHold,
     pub(crate) pid: Option<u32>,
+    pub(crate) detected_process: Option<(u32, String, Option<AgentKind>)>,
+    pub(crate) status_label: Option<SharedString>,
     pub(crate) title: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) last_input: Option<String>,
@@ -199,20 +594,28 @@ pub(crate) struct AgentTracker {
     pub(crate) badges_path: Option<PathBuf>,
     pub(crate) badges: BadgeFile,
     pub(crate) badges_task: Option<gpui::Task<()>>,
+    pub(crate) icon_style: Option<AgentIconStyle>,
+    pub(crate) badge_styles: HashMap<String, AgentBadgeStyle>,
+    pub(crate) style_task: Option<gpui::Task<()>>,
 }
 
 impl AgentTracker {
     pub(crate) fn info(&self) -> Option<AgentInfo> {
+        let status = self.hold.shown()?;
         Some(AgentInfo {
-            status: self.hold.shown()?,
+            status,
+            status_label: self.status_label.clone(),
             title: self.title.clone(),
             description: self.description.clone(),
             last_input: self.last_input.clone(),
             badges: self.shown_badges(),
+            manifest_icon: TerminalAgentRegistry::manifest_icon(status.kind),
+            icon_style: self.icon_style.clone(),
+            badge_styles: self.badge_styles.clone(),
         })
     }
 
-    fn shown_badges(&self) -> AgentBadges {
+    pub(crate) fn shown_badges(&self) -> AgentBadges {
         let file = &self.badges;
         let owned = self.pid == Some(file.owner)
             && (file.session.is_empty() || self.session_id.as_ref() == Some(&file.session));

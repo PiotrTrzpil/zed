@@ -17,7 +17,8 @@ use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
 use extension::{
     ExtensionContextServerProxy, ExtensionDebugAdapterProviderProxy, ExtensionEvents,
     ExtensionGrammarProxy, ExtensionHostProxy, ExtensionLanguageProxy,
-    ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionThemeProxy,
+    ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionTerminalAgentProxy,
+    ExtensionThemeProxy,
 };
 use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::future::{Shared, join_all};
@@ -1420,6 +1421,8 @@ impl ExtensionStore {
             for locator in extension.manifest.debug_locators.keys() {
                 self.proxy.unregister_debug_locator(locator.clone());
             }
+            self.proxy
+                .unregister_terminal_agent_extension(extension_id.clone());
         }
 
         self.wasm_extensions
@@ -1733,6 +1736,14 @@ impl ExtensionStore {
                         this.proxy
                             .register_debug_locator(extension.clone(), debug_adapter.clone());
                     }
+
+                    let extension_dir = root_dir.join(manifest.id.as_ref());
+                    this.proxy.register_terminal_agent_extension(
+                        manifest.id.clone(),
+                        extension.clone(),
+                        extension_dir,
+                        manifest.terminal_agents.clone(),
+                    );
                 }
 
                 this.wasm_extensions.extend(wasm_extensions);

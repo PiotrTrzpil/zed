@@ -15,6 +15,7 @@ world extension {
     use lsp.{completion, symbol};
     use process.{command};
     use slash-command.{slash-command, slash-command-argument-completion, slash-command-output};
+    use terminal-agent.{terminal-agent-conversation, terminal-agent-icon-context, terminal-agent-presence, terminal-agent-status, terminal-badge-style, terminal-icon-overlay, terminal-icon-overlay-kind, terminal-icon-overlay-position, terminal-icon-style};
 
     /// Initializes the extension.
     export init-extension: func();
@@ -176,4 +177,19 @@ world extension {
     export dap-config-to-scenario: func(config: debug-config) -> result<debug-scenario, string>;
     export dap-locator-create-scenario: func(locator-name: string, build-config-template: build-task-template, resolved-label: string, debug-adapter-name: string) -> option<debug-scenario>;
     export run-dap-locator: func(locator-name: string, config: resolved-task) -> result<debug-request, string>;
+
+    /// Identifies the terminal coding agent for the foreground process command and arguments.
+    export detect-terminal-agent: func(command: string, argv: list<string>) -> option<string>;
+
+    /// Inspects the terminal screen rows (top to bottom) to determine the agent's status.
+    export inspect-terminal-agent: func(agent-id: string, lines: list<string>) -> option<terminal-agent-status>;
+
+    /// Reads the conversation metadata for a running terminal agent process.
+    export terminal-agent-conversation: func(agent-id: string, pid: u32) -> option<terminal-agent-conversation>;
+
+    /// Customizes the terminal tab icon, status overlays, and badges for a running agent.
+    export style-terminal-agent-icon: func(context: terminal-agent-icon-context) -> option<terminal-icon-style>;
+
+    /// Returns the visual style for a named terminal badge.
+    export terminal-badge-style: func(badge-name: string) -> option<terminal-badge-style>;
 }

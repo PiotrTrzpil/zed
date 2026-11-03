@@ -37,6 +37,11 @@ pub use latest::{
         Completion, CompletionKind, CompletionLabelDetails, InsertTextFormat, Symbol, SymbolKind,
     },
     zed::extension::slash_command::{SlashCommandArgumentCompletion, SlashCommandOutput},
+    zed::extension::terminal_agent::{
+        TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentPresence,
+        TerminalAgentStatus, TerminalBadgeStyle, TerminalIconOverlay, TerminalIconOverlayKind,
+        TerminalIconOverlayPosition, TerminalIconStyle,
+    },
 };
 pub use since_v0_0_4::LanguageServerConfig;
 
@@ -1283,6 +1288,107 @@ impl Extension {
             | Extension::V0_0_1(_) => Err(wasmtime::Error::msg(
                 "`run_dap_locator` not available prior to v0.6.0",
             )),
+        }
+    }
+
+    pub async fn call_detect_terminal_agent(
+        &self,
+        store: &mut Store<WasmState>,
+        command: &str,
+        argv: &[String],
+    ) -> wasmtime::Result<Option<String>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_detect_terminal_agent(store, command, argv).await,
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
+        }
+    }
+
+    pub async fn call_inspect_terminal_agent(
+        &self,
+        store: &mut Store<WasmState>,
+        agent_id: &str,
+        lines: &[String],
+    ) -> wasmtime::Result<Option<TerminalAgentStatus>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_inspect_terminal_agent(store, agent_id, lines).await,
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
+        }
+    }
+
+    pub async fn call_terminal_agent_conversation(
+        &self,
+        store: &mut Store<WasmState>,
+        agent_id: &str,
+        pid: u32,
+    ) -> wasmtime::Result<Option<TerminalAgentConversation>> {
+        match self {
+            Extension::V0_8_0(ext) => {
+                ext.call_terminal_agent_conversation(store, agent_id, pid)
+                    .await
+            }
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
+        }
+    }
+
+    pub async fn call_style_terminal_agent_icon(
+        &self,
+        store: &mut Store<WasmState>,
+        context: &TerminalAgentIconContext,
+    ) -> wasmtime::Result<Option<TerminalIconStyle>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_style_terminal_agent_icon(store, context).await,
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
+        }
+    }
+
+    pub async fn call_terminal_badge_style(
+        &self,
+        store: &mut Store<WasmState>,
+        badge_name: &str,
+    ) -> wasmtime::Result<Option<TerminalBadgeStyle>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_terminal_badge_style(store, badge_name).await,
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
         }
     }
 }

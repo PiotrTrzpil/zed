@@ -3194,19 +3194,36 @@ impl Terminal {
         self.agent.info()
     }
 
-    fn foreground_agent(&self) -> Option<(agent::AgentKind, u32)> {
+    fn foreground_process_snapshot(&self) -> Option<(u32, String, Vec<String>)> {
         let TerminalType::Pty { info, .. } = &self.terminal_type else {
             return None;
         };
         let current = info.current.read();
         let process = current.as_ref()?;
-        let kind = agent::AgentKind::from_command(&process.name).or_else(|| {
-            process
-                .argv
-                .first()
-                .and_then(|argv0| agent::AgentKind::from_command(argv0))
-        })?;
-        Some((kind, process.pid.as_u32()))
+        Some((
+            process.pid.as_u32(),
+            process.name.clone(),
+            process.argv.clone(),
+        ))
+    }
+
+    fn foreground_agent(&self) -> Option<(agent::AgentKind, u32)> {
+        let (pid, name, argv) = self.foreground_process_snapshot()?;
+        let kind = agent::AgentKind::from_command(&name)
+            .or_else(|| {
+                argv.first()
+                    .and_then(|argv0| agent::AgentKind::from_command(argv0))
+            })
+            .or_else(|| {
+                self.agent
+                    .detected_process
+                    .as_ref()
+                    .filter(|(cached_pid, cached_name, _)| {
+                        *cached_pid == pid && cached_name == &name
+                    })
+                    .and_then(|(_, _, kind)| *kind)
+            })?;
+        Some((kind, pid))
     }
 
     /// Reads the agent's status off the screen after `delay`. Output keeps arriving
@@ -3226,15 +3243,82 @@ impl Terminal {
     }
 
     fn scan_agent(&mut self, cx: &mut Context<Self>) {
-        let foreground = self.foreground_agent();
-        let status = foreground.map(|(kind, _)| {
-            let lines = screen_rows_text(&self.term.lock_unfair());
-            agent::inspect(kind, &lines)
+        if !agent::TerminalAgentRegistry::has_extensions() {
+            let foreground = self.foreground_agent();
+            let status = foreground.map(|(kind, _)| {
+                let lines = screen_rows_text(&self.term.lock_unfair());
+                agent::inspect(kind, &lines)
+            });
+            self.apply_agent_scan(foreground, status, None, cx);
+            return;
+        }
+
+        let process_snapshot = self.foreground_process_snapshot();
+        let known_foreground = self.foreground_agent();
+        let cached_miss = process_snapshot.as_ref().is_some_and(|(pid, name, _)| {
+            self.agent
+                .detected_process
+                .as_ref()
+                .is_some_and(|(cached_pid, cached_name, cached_kind)| {
+                    cached_pid == pid && cached_name == name && cached_kind.is_none()
+                })
         });
+        let lines = if known_foreground.is_some() || (process_snapshot.is_some() && !cached_miss) {
+            screen_rows_text(&self.term.lock_unfair())
+        } else {
+            Vec::new()
+        };
+
+        self.agent.scan_task = Some(cx.spawn(async move |this, cx| {
+            let mut detected_cache_update = None;
+            let foreground = match (known_foreground, process_snapshot) {
+                (Some(foreground), _) => Some(foreground),
+                (None, Some((pid, name, argv))) if !cached_miss => {
+                    let detected =
+                        agent::TerminalAgentRegistry::detect_agent(name.clone(), argv).await;
+                    detected_cache_update = Some((pid, name, detected));
+                    detected.map(|kind| (kind, pid))
+                }
+                _ => None,
+            };
+
+            let (status, status_label) = match foreground {
+                Some((kind, _)) => {
+                    if let Some(inspection) =
+                        agent::TerminalAgentRegistry::inspect_agent(kind, lines.clone()).await
+                    {
+                        (Some(inspection.status), inspection.status_label)
+                    } else {
+                        (Some(agent::inspect(kind, &lines)), None)
+                    }
+                }
+                None => (None, None),
+            };
+
+            this.update(cx, |this, cx| {
+                this.agent.scan_task = None;
+                if let Some(cache_update) = detected_cache_update {
+                    this.agent.detected_process = Some(cache_update);
+                }
+                this.apply_agent_scan(foreground, status, status_label, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn apply_agent_scan(
+        &mut self,
+        foreground: Option<(agent::AgentKind, u32)>,
+        status: Option<agent::AgentStatus>,
+        status_label: Option<gpui::SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
         if foreground.is_some() {
             self.refresh_agent_badges(cx);
         }
+        let label_changed = self.agent.status_label != status_label;
+        self.agent.status_label = status_label;
         match self.agent.hold.note(status, now) {
             agent::HoldOutcome::Commit(status) => {
                 let pid = foreground.map(|(_, pid)| pid);
@@ -3244,24 +3328,36 @@ impl Terminal {
                     self.agent.description = None;
                     self.agent.last_input = None;
                     self.agent.session_id = None;
+                    self.agent.icon_style = None;
+                    self.agent.badge_styles.clear();
                 }
                 if let Some(pid) = pid {
                     self.refresh_agent_title(status.kind, pid, now, cx);
                 }
+                self.refresh_agent_style(cx);
                 cx.emit(Event::AgentChanged);
             }
             agent::HoldOutcome::Cleared => {
                 self.agent.pid = None;
+                self.agent.status_label = None;
                 self.agent.title = None;
                 self.agent.description = None;
                 self.agent.last_input = None;
                 self.agent.session_id = None;
                 self.agent.title_task = None;
                 self.agent.title_read_at = None;
+                self.agent.icon_style = None;
+                self.agent.badge_styles.clear();
+                self.agent.style_task = None;
                 cx.emit(Event::AgentChanged);
             }
             agent::HoldOutcome::Recheck => self.schedule_agent_scan(agent::IDLE_HOLD, cx),
-            agent::HoldOutcome::Unchanged => {}
+            agent::HoldOutcome::Unchanged => {
+                if label_changed {
+                    self.refresh_agent_style(cx);
+                    cx.emit(Event::AgentChanged);
+                }
+            }
         }
         if let (Some((kind, pid)), Some(read_at)) = (foreground, self.agent.title_read_at)
             && self.agent.pid == Some(pid)
@@ -3282,9 +3378,17 @@ impl Terminal {
     ) {
         self.agent.title_read_at = Some(now);
         let reader = self.agent.title_reader.clone();
-        let read = cx.background_spawn(async move { reader.lock().read(kind, pid) });
+        let has_extensions = agent::TerminalAgentRegistry::has_extensions();
         self.agent.title_task = Some(cx.spawn(async move |this, cx| {
-            let conversation = read.await;
+            let extension_conversation = if has_extensions {
+                agent::TerminalAgentRegistry::agent_conversation(kind, pid).await
+            } else {
+                None
+            };
+            let conversation = match extension_conversation {
+                Some(conversation) => conversation,
+                None => cx.background_spawn(async move { reader.lock().read(kind, pid) }).await,
+            };
             this.update(cx, |this, cx| {
                 let changed = this.agent.title != conversation.title
                     || this.agent.description != conversation.description
@@ -3301,6 +3405,7 @@ impl Terminal {
                     this.agent.description = conversation.description;
                     this.agent.last_input = conversation.last_input;
                     this.agent.session_id = conversation.session_id;
+                    this.refresh_agent_style(cx);
                     cx.emit(Event::AgentChanged);
                 }
             })
@@ -3329,6 +3434,48 @@ impl Terminal {
                 this.agent.badges_task = None;
                 if this.agent.badges != badges {
                     this.agent.badges = badges;
+                    this.refresh_agent_style(cx);
+                    cx.emit(Event::AgentChanged);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn refresh_agent_style(&mut self, cx: &mut Context<Self>) {
+        if !agent::TerminalAgentRegistry::has_extensions() {
+            if self.agent.icon_style.take().is_some() || !self.agent.badge_styles.is_empty() {
+                self.agent.badge_styles.clear();
+                cx.emit(Event::AgentChanged);
+            }
+            return;
+        }
+        let Some(status) = self.agent.hold.shown() else {
+            return;
+        };
+        let shown_badges = self.agent.shown_badges();
+        let status_label = self
+            .agent
+            .status_label
+            .as_ref()
+            .map(|label| label.to_string());
+        let badge_names = shown_badges.names;
+        let done = shown_badges.done;
+        self.agent.style_task = Some(cx.spawn(async move |this, cx| {
+            let icon_style = agent::TerminalAgentRegistry::style_agent_icon(
+                status.kind,
+                status,
+                status_label,
+                badge_names.clone(),
+                done,
+            )
+            .await;
+            let badge_styles = agent::TerminalAgentRegistry::badge_styles(badge_names).await;
+            this.update(cx, |this, cx| {
+                this.agent.style_task = None;
+                if this.agent.icon_style != icon_style || this.agent.badge_styles != badge_styles {
+                    this.agent.icon_style = icon_style;
+                    this.agent.badge_styles = badge_styles;
                     cx.emit(Event::AgentChanged);
                 }
             })

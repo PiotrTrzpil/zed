@@ -1,0 +1,105 @@
+interface terminal-agent {
+    /// Whether a coding agent in a terminal is empty, waiting on the user, or working.
+    enum terminal-agent-presence {
+        /// Started, with no conversation yet (or just cleared).
+        empty,
+        /// Waiting on the user: the composer, or a dialog in its place.
+        idle,
+        /// Working on a turn.
+        busy,
+    }
+
+    /// The status of a coding agent as read off the terminal screen.
+    record terminal-agent-status {
+        /// Whether the agent is empty, idle, or busy.
+        presence: terminal-agent-presence,
+        /// Background shells and subagents still running.
+        background: u32,
+        /// Agent loops still running.
+        loops: u32,
+        /// Optional custom status line for the tab's hover peek.
+        status-label: option<string>,
+    }
+
+    /// Conversation metadata for a running terminal agent process.
+    record terminal-agent-conversation {
+        /// Unique identifier for the current conversation session.
+        session-id: option<string>,
+        /// The conversation's title.
+        title: option<string>,
+        /// Summary or description of the last turn.
+        description: option<string>,
+        /// The last prompt sent to the agent.
+        last-input: option<string>,
+    }
+
+    /// Visual style for a badge pinned on a terminal tab.
+    record terminal-badge-style {
+        /// Built-in icon name (e.g., "lucide_wrench") or SVG path relative to the extension root.
+        icon: string,
+        /// Color name ("accent", "muted", "orange", "sky", "violet", "emerald", "rose", "amber", "indigo", "yellow", "teal", "success", "warning", "info", "error") or hex ("#rrggbb" or "#light:#dark").
+        color: string,
+        /// Human-readable label shown in the tab's hover peek.
+        label: string,
+    }
+
+    /// Corner position for an overlay on a terminal tab's agent icon.
+    enum terminal-icon-overlay-position {
+        top-left,
+        top-right,
+        bottom-left,
+        bottom-right,
+    }
+
+    /// The visual shape of an overlay on a terminal tab's agent icon.
+    variant terminal-icon-overlay-kind {
+        /// A circular status dot with the given diameter in pixels.
+        dot(f32),
+        /// A circular status dot with a checkmark inside, with the given diameter in pixels.
+        check-dot(f32),
+        /// A rounded pill displaying a short text count or label.
+        pill(string),
+        /// A rotating spinner ring with the given diameter in pixels.
+        spinner(f32),
+        /// An icon (built-in name or SVG path relative to the extension root).
+        icon(string),
+    }
+
+    /// An overlay rendered on top of the terminal tab's agent icon.
+    record terminal-icon-overlay {
+        /// Which corner of the icon to anchor this overlay to.
+        position: terminal-icon-overlay-position,
+        /// What kind of overlay to draw.
+        kind: terminal-icon-overlay-kind,
+        /// Color name or hex string.
+        color: string,
+        /// Optional pulse animation period in milliseconds.
+        pulse-ms: option<u32>,
+        /// Optional faster pulse animation period in milliseconds when the terminal has unfocused idle attention.
+        urgent-pulse-ms: option<u32>,
+        /// Whether to stop pulsing when the terminal tab is active.
+        stop-pulse-when-active: bool,
+    }
+
+    /// Input state passed to an extension when styling a terminal tab's agent icon.
+    record terminal-agent-icon-context {
+        /// The identifier of the detected agent.
+        agent-id: string,
+        /// The current status of the agent.
+        status: terminal-agent-status,
+        /// Names of badges pinned on the terminal.
+        badges: list<string>,
+        /// Whether the agent marked its current task as done.
+        done: bool,
+    }
+
+    /// Custom visual style for a terminal tab's agent icon, status overlays, and badges.
+    record terminal-icon-style {
+        /// Optional override for the base agent icon (built-in icon name or SVG path relative to the extension root).
+        icon: option<string>,
+        /// Status overlays to draw around the agent icon.
+        overlays: list<terminal-icon-overlay>,
+        /// Resolved badge styles to draw in the badge strip and hover peek.
+        badges: list<terminal-badge-style>,
+    }
+}

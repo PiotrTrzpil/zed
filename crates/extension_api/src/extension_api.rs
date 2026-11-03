@@ -37,6 +37,11 @@ pub use wit::{
     zed::extension::slash_command::{
         SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, SlashCommandOutputSection,
     },
+    zed::extension::terminal_agent::{
+        TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentPresence,
+        TerminalAgentStatus, TerminalBadgeStyle, TerminalIconOverlay, TerminalIconOverlayKind,
+        TerminalIconOverlayPosition, TerminalIconStyle,
+    },
 };
 
 // Undocumented WIT re-exports.
@@ -280,6 +285,42 @@ pub trait Extension: Send + Sync {
         _build_task: TaskTemplate,
     ) -> Result<DebugRequest, String> {
         Err("`run_dap_locator` not implemented".to_string())
+    }
+
+    /// Identifies the terminal coding agent for the foreground process command and arguments.
+    fn detect_terminal_agent(&mut self, _command: String, _argv: Vec<String>) -> Option<String> {
+        None
+    }
+
+    /// Inspects the terminal screen rows (top to bottom) to determine the agent's status.
+    fn inspect_terminal_agent(
+        &mut self,
+        _agent_id: String,
+        _lines: Vec<String>,
+    ) -> Option<TerminalAgentStatus> {
+        None
+    }
+
+    /// Reads the conversation metadata for a running terminal agent process.
+    fn terminal_agent_conversation(
+        &mut self,
+        _agent_id: String,
+        _pid: u32,
+    ) -> Option<TerminalAgentConversation> {
+        None
+    }
+
+    /// Customizes the terminal tab icon, status overlays, and badges for a running agent.
+    fn style_terminal_agent_icon(
+        &mut self,
+        _context: TerminalAgentIconContext,
+    ) -> Option<TerminalIconStyle> {
+        None
+    }
+
+    /// Returns the visual style for a named terminal badge.
+    fn terminal_badge_style(&mut self, _badge_name: String) -> Option<TerminalBadgeStyle> {
+        None
     }
 }
 
@@ -558,6 +599,31 @@ impl wit::Guest for Component {
         build_task: TaskTemplate,
     ) -> Result<DebugRequest, String> {
         extension().run_dap_locator(locator_name, build_task)
+    }
+
+    fn detect_terminal_agent(command: String, argv: Vec<String>) -> Option<String> {
+        extension().detect_terminal_agent(command, argv)
+    }
+
+    fn inspect_terminal_agent(agent_id: String, lines: Vec<String>) -> Option<TerminalAgentStatus> {
+        extension().inspect_terminal_agent(agent_id, lines)
+    }
+
+    fn terminal_agent_conversation(
+        agent_id: String,
+        pid: u32,
+    ) -> Option<TerminalAgentConversation> {
+        extension().terminal_agent_conversation(agent_id, pid)
+    }
+
+    fn style_terminal_agent_icon(
+        context: TerminalAgentIconContext,
+    ) -> Option<TerminalIconStyle> {
+        extension().style_terminal_agent_icon(context)
+    }
+
+    fn terminal_badge_style(badge_name: String) -> Option<TerminalBadgeStyle> {
+        extension().terminal_badge_style(badge_name)
     }
 }
 

@@ -26,14 +26,14 @@ fn config_dir(env_var: &str, default: &str) -> PathBuf {
 }
 
 /// Which conversation an agent is in, its title and what it is doing.
-#[derive(Default)]
-pub(crate) struct Conversation {
-    pub(crate) session_id: Option<String>,
-    pub(crate) title: Option<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversation {
+    pub session_id: Option<String>,
+    pub title: Option<String>,
     /// Grok's summary of its last turn.
-    pub(crate) description: Option<String>,
+    pub description: Option<String>,
     /// The last prompt sent to the agent (Claude's `last-prompt` records).
-    pub(crate) last_input: Option<String>,
+    pub last_input: Option<String>,
 }
 
 /// Reads an agent's conversation title, remembering how far it got so each refresh
@@ -50,7 +50,7 @@ impl TitleReader {
         let mut conversation = match kind {
             AgentKind::Claude => self.claude.conversation(pid),
             AgentKind::Grok => grok_conversation(pid),
-            AgentKind::Codex => None,
+            AgentKind::Codex | AgentKind::Custom(_) => None,
         }
         .unwrap_or_default();
         conversation.title = conversation.title.filter(|title| !title.trim().is_empty());

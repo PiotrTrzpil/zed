@@ -41,7 +41,10 @@ use terminal::{
     PasteText, Point, Range, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
     ScrollToBottom, ScrollToTop, Search, ShowCharacterPalette, TaskState, TaskStatus, Terminal,
     TerminalBounds, ToggleViMode,
-    agent::{AgentInfo, AgentKind, AgentPresence},
+    agent::{
+        AgentIconOverlay, AgentIconOverlayKind, AgentIconOverlayPosition, AgentIconStyle,
+        AgentInfo, AgentKind, AgentPresence,
+    },
     terminal_settings::{CursorShape, TerminalSettings},
 };
 use terminal_element::TerminalElement;
@@ -137,17 +140,30 @@ fn agent_logo(kind: AgentKind) -> IconName {
         AgentKind::Claude => IconName::AiClaude,
         AgentKind::Grok => IconName::AiXAi,
         AgentKind::Codex => IconName::AiOpenAi,
+        AgentKind::Custom(_) => IconName::Terminal,
+    }
+}
+
+fn agent_logo_icon(agent: &AgentInfo) -> Icon {
+    let fallback = agent_logo(agent.status.kind);
+    let custom_source = agent
+        .icon_style
+        .as_ref()
+        .and_then(|style| style.icon.as_ref())
+        .or(agent.manifest_icon.as_ref());
+    match custom_source {
+        Some(source) => badges::render_icon_source(source, fallback),
+        None => Icon::new(fallback),
     }
 }
 
 /// The agent's status in words: "Claude is working · 2 background tasks".
 fn agent_status_label(agent: &AgentInfo) -> Option<String> {
+    if let Some(custom_label) = &agent.status_label {
+        return Some(custom_label.to_string());
+    }
     let status = agent.status;
-    let name = match status.kind {
-        AgentKind::Claude => "Claude",
-        AgentKind::Grok => "Grok",
-        AgentKind::Codex => "Codex",
-    };
+    let name = status.kind.short_label();
     let presence = match status.presence {
         AgentPresence::Empty => None,
         AgentPresence::Idle => Some(format!("{name} is idle")),
@@ -169,24 +185,39 @@ fn agent_status_label(agent: &AgentInfo) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+fn badge_looks_for_agent(agent: &AgentInfo) -> Vec<badges::BadgeLook> {
+    if let Some(style) = &agent.icon_style
+        && !style.badges.is_empty()
+    {
+        return style
+            .badges
+            .iter()
+            .map(badges::BadgeLook::from_extension_style)
+            .collect();
+    }
+    agent
+        .badges
+        .names
+        .iter()
+        .map(|name| badges::badge_look_for_agent(name, &agent.badge_styles))
+        .collect()
+}
+
 /// The agent's badges in a row over the top of its logo:
 /// 11px icons centered on the 14px logo, overlapping its top by 4px.
-fn badge_row(names: &[String], cx: &App) -> impl IntoElement {
+fn badge_row(looks: &[badges::BadgeLook], cx: &App) -> impl IntoElement {
     const ICON: f32 = 11.;
     const GAP: f32 = 2.;
     const LOGO: f32 = 14.;
-    let count = names.len() as f32;
+    let count = looks.len() as f32;
     let width = ICON * count + GAP * (count - 1.);
     h_flex()
         .absolute()
         .bottom(px(LOGO - 4.))
         .left(px((LOGO - width) / 2.))
         .gap(px(GAP))
-        .children(names.iter().map(|name| {
-            let look = badges::badge_look(name);
-            Icon::new(look.icon)
-                .size(IconSize::Custom(rems_from_px(ICON)))
-                .color(look.color(cx))
+        .children(looks.iter().map(|look| {
+            look.render_icon(IconSize::Custom(rems_from_px(ICON)), look.color(cx))
         }))
 }
 
@@ -675,12 +706,15 @@ impl TerminalView {
     /// it marked its task done), a blue count of background work, and a turning ring
     /// while Grok runs loops.
     fn agent_icon(&self, agent: &AgentInfo, active: bool, cx: &App) -> AnyElement {
+        if let Some(style) = &agent.icon_style {
+            return self.render_custom_agent_icon(agent, style, active, cx);
+        }
         let status = agent.status;
-        let logo = agent_logo(status.kind);
         let done = agent.badges.done;
         let theme_status = cx.theme().status();
         let on_dot = cx.theme().colors().editor_background;
         let id = self.terminal.entity_id();
+        let badge_looks = badge_looks_for_agent(agent);
         let dot = |size: Pixels, color: Hsla| {
             div()
                 .absolute()
@@ -695,7 +729,7 @@ impl TerminalView {
         div()
             .relative()
             .flex_none()
-            .child(Icon::new(logo).color(Color::Default))
+            .child(agent_logo_icon(agent).color(Color::Default))
             .when(status.loops > 0, |this| {
                 this.child(
                     div().absolute().top(px(-4.)).left(px(-4.)).child(
@@ -760,10 +794,133 @@ impl TerminalView {
                         .child(status.background.to_string()),
                 )
             })
-            .when(!agent.badges.names.is_empty(), |this| {
-                this.child(badge_row(&agent.badges.names, cx))
+            .when(!badge_looks.is_empty(), |this| {
+                this.child(badge_row(&badge_looks, cx))
             })
             .into_any_element()
+    }
+
+    fn render_custom_agent_icon(
+        &self,
+        agent: &AgentInfo,
+        style: &AgentIconStyle,
+        active: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let id = self.terminal.entity_id();
+        let urgent = self.has_idle_attention(cx);
+        let on_dot = cx.theme().colors().editor_background;
+        let badge_looks = badge_looks_for_agent(agent);
+        div()
+            .relative()
+            .flex_none()
+            .child(agent_logo_icon(agent).color(Color::Default))
+            .children(style.overlays.iter().enumerate().map(|(index, overlay)| {
+                self.render_icon_overlay(id, index, overlay, active, urgent, on_dot, cx)
+            }))
+            .when(!badge_looks.is_empty(), |this| {
+                this.child(badge_row(&badge_looks, cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_icon_overlay(
+        &self,
+        id: EntityId,
+        index: usize,
+        overlay: &AgentIconOverlay,
+        active: bool,
+        urgent: bool,
+        on_dot: Hsla,
+        cx: &App,
+    ) -> AnyElement {
+        let badge_color = badges::BadgeColor::parse(&overlay.color);
+        let color = badge_color.to_color(cx);
+        let hsla = badge_color.to_hsla(cx);
+        let position_div = |offset: f32| {
+            let base = div().absolute();
+            match overlay.position {
+                AgentIconOverlayPosition::TopLeft => base.top(px(offset)).left(px(offset)),
+                AgentIconOverlayPosition::TopRight => base.top(px(offset)).right(px(offset)),
+                AgentIconOverlayPosition::BottomLeft => base.bottom(px(offset)).left(px(offset)),
+                AgentIconOverlayPosition::BottomRight => base.bottom(px(offset)).right(px(offset)),
+            }
+        };
+        let element = match &overlay.kind {
+            AgentIconOverlayKind::Dot(size) => position_div(-2.)
+                .size(px(*size))
+                .rounded_full()
+                .bg(hsla),
+            AgentIconOverlayKind::CheckDot(size) => {
+                let check_size = (*size - 4.).max(6.);
+                position_div(-2.)
+                    .size(px(*size))
+                    .rounded_full()
+                    .bg(hsla)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Check)
+                            .size(IconSize::Custom(rems_from_px(check_size)))
+                            .color(Color::Custom(on_dot)),
+                    )
+            }
+            AgentIconOverlayKind::Pill(text) => position_div(-2.)
+                .h(px(14.))
+                .min_w(px(14.))
+                .px(px(2.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(hsla)
+                .text_size(px(9.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(on_dot)
+                .child(text.clone()),
+            AgentIconOverlayKind::Spinner(size) => {
+                return position_div(-4.)
+                    .child(
+                        Icon::new(IconName::LoadCircle)
+                            .size(IconSize::Custom(rems_from_px(*size)))
+                            .color(color)
+                            .with_keyed_rotate_animation(
+                                ElementId::Name(
+                                    format!("agent-custom-spinner-{id}-{index}").into(),
+                                ),
+                                12,
+                            ),
+                    )
+                    .into_any_element();
+            }
+            AgentIconOverlayKind::Icon(source) => position_div(-2.).child(
+                badges::render_icon_source(source, IconName::LucideTag)
+                    .size(IconSize::Custom(rems_from_px(11_f32)))
+                    .color(color),
+            ),
+        };
+
+        let pulse_ms = if overlay.stop_pulse_when_active && active {
+            None
+        } else if urgent {
+            overlay.urgent_pulse_ms.or(overlay.pulse_ms)
+        } else {
+            overlay.pulse_ms
+        };
+
+        match pulse_ms.filter(|&period| period > 0) {
+            Some(period) => element
+                .with_animation(
+                    ElementId::Name(format!("agent-custom-pulse-{id}-{index}-{period}").into()),
+                    Animation::new(Duration::from_millis(u64::from(period)))
+                        .repeat()
+                        .with_easing(pulsating_between(0.5, 1.)),
+                    |element, opacity| element.opacity(opacity),
+                )
+                .into_any_element(),
+            None => element.into_any_element(),
+        }
     }
 
     /// The tab's hover peek: the title, Grok's summary, the badges
@@ -774,12 +931,9 @@ impl TerminalView {
         cx: &App,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         let title = self.tab_title(Some(&agent), false, cx);
-        let badges: Vec<_> = agent
-            .badges
-            .names
-            .iter()
-            .map(|name| {
-                let look = badges::badge_look(name);
+        let badges: Vec<_> = badge_looks_for_agent(&agent)
+            .into_iter()
+            .map(|look| {
                 let color = look.color(cx);
                 (look, color)
             })
@@ -812,9 +966,10 @@ impl TerminalView {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Icon::new(look.icon)
-                                        .size(IconSize::Custom(rems_from_px(12_f32)))
-                                        .color(*color),
+                                    look.render_icon(
+                                        IconSize::Custom(rems_from_px(12_f32)),
+                                        *color,
+                                    ),
                                 )
                                 .child(Label::new(look.label.clone()).size(LabelSize::Small))
                         }),
@@ -960,7 +1115,7 @@ impl TerminalView {
                 .when_some(agent, |this, agent| {
                     let status = agent.status;
                     this.when(tile.is_none(), |this| {
-                        this.child(Icon::new(agent_logo(status.kind)).size(IconSize::Small))
+                        this.child(agent_logo_icon(&agent).size(IconSize::Small))
                     })
                     .when(status.loops > 0, |this| {
                         this.child(count_label(match status.loops {
@@ -1816,11 +1971,13 @@ fn subscribe_for_terminal_events(
                 }
 
                 Event::Bell => {
-                    terminal_view.has_bell = true;
-                    if let TerminalBell::System = TerminalSettings::get_global(cx).bell {
-                        window.play_system_bell();
+                    if terminal.read(cx).agent().is_none() {
+                        terminal_view.has_bell = true;
+                        if let TerminalBell::System = TerminalSettings::get_global(cx).bell {
+                            window.play_system_bell();
+                        }
+                        cx.emit(Event::Wakeup);
                     }
-                    cx.emit(Event::Wakeup);
                 }
 
                 Event::BlinkChanged(blinking) => {
@@ -1848,6 +2005,9 @@ fn subscribe_for_terminal_events(
 
                 Event::AgentChanged => {
                     let presence = terminal.read(cx).agent().map(|agent| agent.status.presence);
+                    if presence.is_some() {
+                        terminal_view.has_bell = false;
+                    }
                     let turned_green = terminal_view.agent_presence == Some(AgentPresence::Busy)
                         && presence == Some(AgentPresence::Idle);
                     if turned_green {
@@ -2521,9 +2681,10 @@ impl Item for TerminalView {
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
-        match self.terminal.read(cx).task() {
+        let terminal = self.terminal.read(cx);
+        match terminal.task() {
             Some(task) => task.status == TaskStatus::Running,
-            None => self.has_bell(),
+            None => terminal.agent().is_none() && self.has_bell(),
         }
     }
 

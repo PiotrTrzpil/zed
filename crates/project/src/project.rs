@@ -1287,6 +1287,7 @@ impl Project {
         DapStore::init(&client, cx);
         BreakpointStore::init(&client);
         context_server_store::init(cx);
+        terminals::init(cx);
     }
 
     pub fn local(

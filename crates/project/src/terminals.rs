@@ -744,6 +744,266 @@ fn quote_cmd_command_arg_for_outer_shell(arg: &str, shell_kind: ShellKind) -> Op
     }
 }
 
+pub(crate) fn init(cx: &mut App) {
+    let proxy = extension::ExtensionHostProxy::default_global(cx);
+    proxy.register_terminal_agent_proxy(TerminalAgentRegistryProxy);
+}
+
+struct TerminalAgentRegistryProxy;
+
+impl extension::ExtensionTerminalAgentProxy for TerminalAgentRegistryProxy {
+    fn register_terminal_agent_extension(
+        &self,
+        extension_id: Arc<str>,
+        extension: Arc<dyn extension::Extension>,
+        extension_dir: PathBuf,
+        agents: collections::BTreeMap<Arc<str>, extension::TerminalAgentManifestEntry>,
+    ) {
+        let descriptors = agents
+            .into_iter()
+            .map(|(id, entry)| {
+                let icon = entry
+                    .icon
+                    .as_deref()
+                    .map(|icon| terminal::agent::AgentIconSource::from_extension_str(icon, &extension_dir));
+                terminal::agent::TerminalAgentDescriptor::new(
+                    id.as_ref(),
+                    entry.name,
+                    entry.commands,
+                    icon,
+                )
+            })
+            .collect();
+        let provider = Arc::new(ExtensionTerminalAgentAdapter {
+            extension_id: extension_id.clone(),
+            extension,
+            extension_dir,
+        });
+        terminal::agent::TerminalAgentRegistry::register_extension(
+            extension_id,
+            provider,
+            descriptors,
+        );
+    }
+
+    fn unregister_terminal_agent_extension(&self, extension_id: Arc<str>) {
+        terminal::agent::TerminalAgentRegistry::unregister_extension(extension_id.as_ref());
+    }
+}
+
+struct ExtensionTerminalAgentAdapter {
+    extension_id: Arc<str>,
+    extension: Arc<dyn extension::Extension>,
+    extension_dir: PathBuf,
+}
+
+impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentAdapter {
+    fn extension_id(&self) -> &Arc<str> {
+        &self.extension_id
+    }
+
+    fn detect_agent(
+        &self,
+        command: String,
+        argv: Vec<String>,
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentKind>> {
+        let extension = self.extension.clone();
+        async move {
+            let detected = extension.detect_terminal_agent(command, argv).await.ok()??;
+            let trimmed = detected.trim();
+            (!trimmed.is_empty()).then(|| terminal::agent::AgentKind::from_id(trimmed))
+        }
+        .boxed()
+    }
+
+    fn inspect_agent(
+        &self,
+        kind: terminal::agent::AgentKind,
+        lines: Vec<String>,
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::TerminalAgentInspection>> {
+        let extension = self.extension.clone();
+        let agent_id = kind.id().to_owned();
+        async move {
+            let status = extension
+                .inspect_terminal_agent(agent_id, lines)
+                .await
+                .ok()??;
+            let presence = match status.presence {
+                extension::TerminalAgentPresence::Empty => terminal::agent::AgentPresence::Empty,
+                extension::TerminalAgentPresence::Idle => terminal::agent::AgentPresence::Idle,
+                extension::TerminalAgentPresence::Busy => terminal::agent::AgentPresence::Busy,
+            };
+            Some(terminal::agent::TerminalAgentInspection {
+                status: terminal::agent::AgentStatus {
+                    kind,
+                    presence,
+                    background: status.background,
+                    loops: status.loops,
+                },
+                status_label: status
+                    .status_label
+                    .filter(|label| !label.trim().is_empty())
+                    .map(Into::into),
+            })
+        }
+        .boxed()
+    }
+
+    fn agent_conversation(
+        &self,
+        kind: terminal::agent::AgentKind,
+        pid: u32,
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::sessions::Conversation>> {
+        let extension = self.extension.clone();
+        let agent_id = kind.id().to_owned();
+        async move {
+            let conversation = extension
+                .terminal_agent_conversation(agent_id, pid)
+                .await
+                .ok()??;
+            Some(terminal::agent::sessions::Conversation {
+                session_id: conversation
+                    .session_id
+                    .filter(|session_id| !session_id.trim().is_empty()),
+                title: conversation.title.filter(|title| !title.trim().is_empty()),
+                description: conversation
+                    .description
+                    .filter(|description| !description.trim().is_empty()),
+                last_input: conversation
+                    .last_input
+                    .filter(|input| !input.trim().is_empty()),
+            })
+        }
+        .boxed()
+    }
+
+    fn style_agent_icon(
+        &self,
+        kind: terminal::agent::AgentKind,
+        status: terminal::agent::AgentStatus,
+        status_label: Option<String>,
+        badges: Vec<String>,
+        done: bool,
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentIconStyle>> {
+        let extension = self.extension.clone();
+        let extension_dir = self.extension_dir.clone();
+        let presence = match status.presence {
+            terminal::agent::AgentPresence::Empty => extension::TerminalAgentPresence::Empty,
+            terminal::agent::AgentPresence::Idle => extension::TerminalAgentPresence::Idle,
+            terminal::agent::AgentPresence::Busy => extension::TerminalAgentPresence::Busy,
+        };
+        let context = extension::TerminalAgentIconContext {
+            agent_id: kind.id().to_owned(),
+            status: extension::TerminalAgentStatus {
+                presence,
+                background: status.background,
+                loops: status.loops,
+                status_label,
+            },
+            badges,
+            done,
+        };
+        async move {
+            let style = extension.style_terminal_agent_icon(context).await.ok()??;
+            let icon = style
+                .icon
+                .as_deref()
+                .filter(|icon| !icon.trim().is_empty())
+                .map(|icon| {
+                    terminal::agent::AgentIconSource::from_extension_str(icon, &extension_dir)
+                });
+            let overlays = style
+                .overlays
+                .into_iter()
+                .map(|overlay| {
+                    let position = match overlay.position {
+                        extension::TerminalIconOverlayPosition::TopLeft => {
+                            terminal::agent::AgentIconOverlayPosition::TopLeft
+                        }
+                        extension::TerminalIconOverlayPosition::TopRight => {
+                            terminal::agent::AgentIconOverlayPosition::TopRight
+                        }
+                        extension::TerminalIconOverlayPosition::BottomLeft => {
+                            terminal::agent::AgentIconOverlayPosition::BottomLeft
+                        }
+                        extension::TerminalIconOverlayPosition::BottomRight => {
+                            terminal::agent::AgentIconOverlayPosition::BottomRight
+                        }
+                    };
+                    let kind = match overlay.kind {
+                        extension::TerminalIconOverlayKind::Dot(size) => {
+                            terminal::agent::AgentIconOverlayKind::Dot(size)
+                        }
+                        extension::TerminalIconOverlayKind::CheckDot(size) => {
+                            terminal::agent::AgentIconOverlayKind::CheckDot(size)
+                        }
+                        extension::TerminalIconOverlayKind::Pill(text) => {
+                            terminal::agent::AgentIconOverlayKind::Pill(text.into())
+                        }
+                        extension::TerminalIconOverlayKind::Spinner(size) => {
+                            terminal::agent::AgentIconOverlayKind::Spinner(size)
+                        }
+                        extension::TerminalIconOverlayKind::Icon(icon) => {
+                            terminal::agent::AgentIconOverlayKind::Icon(
+                                terminal::agent::AgentIconSource::from_extension_str(
+                                    &icon,
+                                    &extension_dir,
+                                ),
+                            )
+                        }
+                    };
+                    terminal::agent::AgentIconOverlay {
+                        position,
+                        kind,
+                        color: overlay.color.into(),
+                        pulse_ms: overlay.pulse_ms,
+                        urgent_pulse_ms: overlay.urgent_pulse_ms,
+                        stop_pulse_when_active: overlay.stop_pulse_when_active,
+                    }
+                })
+                .collect();
+            let badges = style
+                .badges
+                .into_iter()
+                .map(|badge| terminal::agent::AgentBadgeStyle {
+                    icon: terminal::agent::AgentIconSource::from_extension_str(
+                        &badge.icon,
+                        &extension_dir,
+                    ),
+                    color: badge.color.into(),
+                    label: badge.label.into(),
+                })
+                .collect();
+            Some(terminal::agent::AgentIconStyle {
+                icon,
+                overlays,
+                badges,
+            })
+        }
+        .boxed()
+    }
+
+    fn badge_style(
+        &self,
+        badge_name: String,
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentBadgeStyle>> {
+        let extension = self.extension.clone();
+        let extension_dir = self.extension_dir.clone();
+        async move {
+            let badge = extension.terminal_badge_style(badge_name).await.ok()??;
+            Some(terminal::agent::AgentBadgeStyle {
+                icon: terminal::agent::AgentIconSource::from_extension_str(
+                    &badge.icon,
+                    &extension_dir,
+                ),
+                color: badge.color.into(),
+                label: badge.label.into(),
+            })
+        }
+        .boxed()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

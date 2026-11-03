@@ -9,7 +9,8 @@ use extension::{
     CodeLabel, Command, Completion, ContextServerConfiguration, DebugAdapterBinary,
     DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy, KeyValueStoreDelegate,
     ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, Symbol,
-    WorktreeDelegate,
+    TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentStatus, TerminalBadgeStyle,
+    TerminalIconStyle, WorktreeDelegate,
 };
 use fs::Fs;
 use futures::future::LocalBoxFuture;
@@ -532,6 +533,86 @@ impl extension::Extension for WasmExtension {
                     .call_run_dap_locator(store, locator_name, config)
                     .await?
                     .map_err(|err| store.data().extension_error(err))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn detect_terminal_agent(
+        &self,
+        command: String,
+        argv: Vec<String>,
+    ) -> Result<Option<String>> {
+        self.call(|extension, store| {
+            async move {
+                extension
+                    .call_detect_terminal_agent(store, &command, &argv)
+                    .await
+            }
+            .boxed()
+        })
+        .await?
+        .map_err(anyhow::Error::from)
+    }
+
+    async fn inspect_terminal_agent(
+        &self,
+        agent_id: String,
+        lines: Vec<String>,
+    ) -> Result<Option<TerminalAgentStatus>> {
+        self.call(|extension, store| {
+            async move {
+                let status = extension
+                    .call_inspect_terminal_agent(store, &agent_id, &lines)
+                    .await?;
+                anyhow::Ok(status.map(Into::into))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn terminal_agent_conversation(
+        &self,
+        agent_id: String,
+        pid: u32,
+    ) -> Result<Option<TerminalAgentConversation>> {
+        self.call(|extension, store| {
+            async move {
+                let conversation = extension
+                    .call_terminal_agent_conversation(store, &agent_id, pid)
+                    .await?;
+                anyhow::Ok(conversation.map(Into::into))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn style_terminal_agent_icon(
+        &self,
+        context: TerminalAgentIconContext,
+    ) -> Result<Option<TerminalIconStyle>> {
+        self.call(|extension, store| {
+            async move {
+                let style = extension
+                    .call_style_terminal_agent_icon(store, &context.into())
+                    .await?;
+                anyhow::Ok(style.map(Into::into))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn terminal_badge_style(&self, badge_name: String) -> Result<Option<TerminalBadgeStyle>> {
+        self.call(|extension, store| {
+            async move {
+                let style = extension
+                    .call_terminal_badge_style(store, &badge_name)
+                    .await?;
+                anyhow::Ok(style.map(Into::into))
             }
             .boxed()
         })

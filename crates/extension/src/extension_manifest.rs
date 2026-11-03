@@ -124,6 +124,8 @@ pub struct ExtensionManifest {
     pub debug_locators: BTreeMap<Arc<str>, DebugLocatorManifestEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub language_model_providers: BTreeMap<Arc<str>, LanguageModelProviderManifestEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub terminal_agents: BTreeMap<Arc<str>, TerminalAgentManifestEntry>,
 }
 
 impl ExtensionManifest {
@@ -316,6 +318,21 @@ pub struct LanguageModelProviderManifestEntry {
     /// Display name for the provider.
     pub name: String,
     /// Path to an SVG icon file relative to the extension root (e.g., "icons/provider.svg").
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// Manifest entry for a terminal coding agent.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Deserialize, Serialize)]
+pub struct TerminalAgentManifestEntry {
+    /// Display name for the agent (e.g., "Claude Code").
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Command prefixes or binary names that identify this agent in a terminal's foreground process.
+    #[serde(default)]
+    pub commands: Vec<String>,
+    /// Path to an SVG icon file relative to the extension root (e.g., "icons/claude.svg"),
+    /// or a built-in icon name.
     #[serde(default)]
     pub icon: Option<String>,
 }
@@ -522,6 +539,7 @@ fn manifest_from_old_manifest(
         debug_adapters: Default::default(),
         debug_locators: Default::default(),
         language_model_providers: Default::default(),
+        terminal_agents: Default::default(),
     }
 }
 
@@ -556,6 +574,7 @@ mod tests {
             debug_adapters: Default::default(),
             debug_locators: Default::default(),
             language_model_providers: BTreeMap::default(),
+            terminal_agents: BTreeMap::default(),
         }
     }
 

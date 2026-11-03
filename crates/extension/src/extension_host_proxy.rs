@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
+use collections::BTreeMap;
 use fs::Fs;
 use gpui::{App, EntityId, Global, ReadGlobal, SharedString, Task};
 use language::{BinaryStatus, ExtensionLanguagesUpdateOutcome, LanguageName, LanguageRegistration};
 use lsp::LanguageServerName;
 use parking_lot::RwLock;
 
-use crate::Extension;
+use crate::{Extension, TerminalAgentManifestEntry};
 
 #[derive(Default)]
 struct GlobalExtensionHostProxy(Arc<ExtensionHostProxy>);
@@ -32,6 +33,7 @@ pub struct ExtensionHostProxy {
     context_server_proxy: RwLock<Option<Arc<dyn ExtensionContextServerProxy>>>,
     debug_adapter_provider_proxy: RwLock<Option<Arc<dyn ExtensionDebugAdapterProviderProxy>>>,
     language_model_provider_proxy: RwLock<Option<Arc<dyn ExtensionLanguageModelProviderProxy>>>,
+    terminal_agent_proxy: RwLock<Option<Arc<dyn ExtensionTerminalAgentProxy>>>,
 }
 
 impl ExtensionHostProxy {
@@ -57,6 +59,7 @@ impl ExtensionHostProxy {
             context_server_proxy: RwLock::default(),
             debug_adapter_provider_proxy: RwLock::default(),
             language_model_provider_proxy: RwLock::default(),
+            terminal_agent_proxy: RwLock::default(),
         }
     }
 
@@ -97,6 +100,10 @@ impl ExtensionHostProxy {
         self.language_model_provider_proxy
             .write()
             .replace(Arc::new(proxy));
+    }
+
+    pub fn register_terminal_agent_proxy(&self, proxy: impl ExtensionTerminalAgentProxy) {
+        self.terminal_agent_proxy.write().replace(Arc::new(proxy));
     }
 }
 
@@ -447,5 +454,41 @@ impl ExtensionLanguageModelProviderProxy for ExtensionHostProxy {
         };
 
         proxy.unregister_language_model_provider(provider_id, cx)
+    }
+}
+
+pub trait ExtensionTerminalAgentProxy: Send + Sync + 'static {
+    fn register_terminal_agent_extension(
+        &self,
+        extension_id: Arc<str>,
+        extension: Arc<dyn Extension>,
+        extension_dir: PathBuf,
+        agents: BTreeMap<Arc<str>, TerminalAgentManifestEntry>,
+    );
+
+    fn unregister_terminal_agent_extension(&self, extension_id: Arc<str>);
+}
+
+impl ExtensionTerminalAgentProxy for ExtensionHostProxy {
+    fn register_terminal_agent_extension(
+        &self,
+        extension_id: Arc<str>,
+        extension: Arc<dyn Extension>,
+        extension_dir: PathBuf,
+        agents: BTreeMap<Arc<str>, TerminalAgentManifestEntry>,
+    ) {
+        let Some(proxy) = self.terminal_agent_proxy.read().clone() else {
+            return;
+        };
+
+        proxy.register_terminal_agent_extension(extension_id, extension, extension_dir, agents)
+    }
+
+    fn unregister_terminal_agent_extension(&self, extension_id: Arc<str>) {
+        let Some(proxy) = self.terminal_agent_proxy.read().clone() else {
+            return;
+        };
+
+        proxy.unregister_terminal_agent_extension(extension_id)
     }
 }

@@ -188,6 +188,41 @@ pub trait Extension: Send + Sync + 'static {
         locator_name: String,
         config: SpawnInTerminal,
     ) -> Result<DebugRequest>;
+
+    async fn detect_terminal_agent(
+        &self,
+        _command: String,
+        _argv: Vec<String>,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    async fn inspect_terminal_agent(
+        &self,
+        _agent_id: String,
+        _lines: Vec<String>,
+    ) -> Result<Option<TerminalAgentStatus>> {
+        Ok(None)
+    }
+
+    async fn terminal_agent_conversation(
+        &self,
+        _agent_id: String,
+        _pid: u32,
+    ) -> Result<Option<TerminalAgentConversation>> {
+        Ok(None)
+    }
+
+    async fn style_terminal_agent_icon(
+        &self,
+        _context: TerminalAgentIconContext,
+    ) -> Result<Option<TerminalIconStyle>> {
+        Ok(None)
+    }
+
+    async fn terminal_badge_style(&self, _badge_name: String) -> Result<Option<TerminalBadgeStyle>> {
+        Ok(None)
+    }
 }
 
 pub fn parse_wasm_extension_version(extension_id: &str, wasm_bytes: &[u8]) -> Result<Version> {
