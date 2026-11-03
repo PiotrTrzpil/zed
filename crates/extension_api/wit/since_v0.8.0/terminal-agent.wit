@@ -31,6 +31,12 @@ interface terminal-agent {
         description: option<string>,
         /// The last prompt sent to the agent.
         last-input: option<string>,
+        /// Badge names pinned for this conversation (e.g., "refactor", "tests").
+        badges: list<string>,
+        /// Whether the agent marked its current task as done.
+        done: option<bool>,
+        /// Optional file path or URL associated with the finished task.
+        link: option<string>,
     }
 
     /// Visual style for a badge pinned on a terminal tab.
@@ -101,5 +107,9 @@ interface terminal-agent {
         overlays: list<terminal-icon-overlay>,
         /// Resolved badge styles to draw in the badge strip and hover peek.
         badges: list<terminal-badge-style>,
+        /// Optional override for whether the agent's task is marked done.
+        done: option<bool>,
+        /// Optional override for the clickable file path or URL button on the tab.
+        link: option<string>,
     }
 }

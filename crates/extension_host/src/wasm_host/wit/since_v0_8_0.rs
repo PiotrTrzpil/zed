@@ -977,6 +977,9 @@ impl From<terminal_agent::TerminalAgentConversation> for extension::TerminalAgen
             title: value.title,
             description: value.description,
             last_input: value.last_input,
+            badges: value.badges,
+            done: value.done,
+            link: value.link,
         }
     }
 }
@@ -1044,6 +1047,8 @@ impl From<terminal_agent::TerminalIconStyle> for extension::TerminalIconStyle {
             icon: value.icon,
             overlays: value.overlays.into_iter().map(Into::into).collect(),
             badges: value.badges.into_iter().map(Into::into).collect(),
+            done: value.done,
+            link: value.link,
         }
     }
 }

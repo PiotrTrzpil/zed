@@ -33,6 +33,12 @@ pub struct TerminalAgentConversation {
     pub description: Option<String>,
     /// The last prompt sent to the agent.
     pub last_input: Option<String>,
+    /// Badge names pinned for this conversation.
+    pub badges: Vec<String>,
+    /// Whether the agent marked its current task as done.
+    pub done: Option<bool>,
+    /// Optional file path or URL associated with the finished task.
+    pub link: Option<String>,
 }
 
 /// Visual style for a badge pinned on a terminal tab.
@@ -109,4 +115,8 @@ pub struct TerminalIconStyle {
     pub overlays: Vec<TerminalIconOverlay>,
     /// Resolved badge styles to draw in the badge strip and hover peek.
     pub badges: Vec<TerminalBadgeStyle>,
+    /// Optional override for whether the agent's task is marked done.
+    pub done: Option<bool>,
+    /// Optional override for the clickable file path or URL button on the tab.
+    pub link: Option<String>,
 }

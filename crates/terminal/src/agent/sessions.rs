@@ -34,6 +34,12 @@ pub struct Conversation {
     pub description: Option<String>,
     /// The last prompt sent to the agent (Claude's `last-prompt` records).
     pub last_input: Option<String>,
+    /// Badge names pinned for this conversation by an extension.
+    pub badges: Vec<String>,
+    /// Whether the agent marked its current task as done.
+    pub done: Option<bool>,
+    /// Optional file path or URL associated with the finished task.
+    pub link: Option<String>,
 }
 
 /// Reads an agent's conversation title, remembering how far it got so each refresh
@@ -116,6 +122,7 @@ impl ClaudeTranscript {
             title: self.custom_title.clone().or_else(|| self.ai_title.clone()),
             description: None,
             last_input: self.last_prompt.clone(),
+            ..Default::default()
         })
     }
 
@@ -247,6 +254,7 @@ fn grok_conversation(pid: u32) -> Option<Conversation> {
         title,
         description,
         last_input: None,
+        ..Default::default()
     })
 }
 

@@ -872,6 +872,13 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 last_input: conversation
                     .last_input
                     .filter(|input| !input.trim().is_empty()),
+                badges: conversation
+                    .badges
+                    .into_iter()
+                    .filter(|badge| !badge.trim().is_empty())
+                    .collect(),
+                done: conversation.done,
+                link: conversation.link.filter(|link| !link.trim().is_empty()),
             })
         }
         .boxed()
@@ -978,6 +985,8 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 icon,
                 overlays,
                 badges,
+                done: style.done,
+                link: style.link.filter(|link| !link.trim().is_empty()),
             })
         }
         .boxed()

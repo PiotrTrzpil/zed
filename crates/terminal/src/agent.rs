@@ -259,6 +259,8 @@ pub struct AgentIconStyle {
     pub icon: Option<AgentIconSource>,
     pub overlays: Vec<AgentIconOverlay>,
     pub badges: Vec<AgentBadgeStyle>,
+    pub done: Option<bool>,
+    pub link: Option<String>,
 }
 
 /// Metadata declared for a terminal coding agent in `extension.toml`.
@@ -506,6 +508,25 @@ impl TerminalAgentRegistry {
         }
         resolved
     }
+
+    /// Comma-separated command prefixes of built-in and extension-registered terminal agents.
+    pub fn command_prefixes() -> String {
+        let mut prefixes = vec![
+            "claude".to_owned(),
+            "grok".to_owned(),
+            "codex".to_owned(),
+            "agy".to_owned(),
+            "antigravity".to_owned(),
+        ];
+        for descriptor in REGISTRY.read().manifests.values().flatten() {
+            for command in &descriptor.commands {
+                if !prefixes.contains(command) {
+                    prefixes.push(command.clone());
+                }
+            }
+        }
+        prefixes.join(",")
+    }
 }
 
 /// Whether going from `from` to `to` is a step down that has to hold for
@@ -523,6 +544,10 @@ fn is_downgrade(from: AgentStatus, to: AgentStatus) -> bool {
 /// every local terminal's environment.
 pub const BADGES_ENV_VAR: &str = "ZED_TERM_BADGES";
 
+/// Comma-separated command prefixes of registered coding agents, passed to local
+/// terminals so helper scripts like `zed-term-badge` recognize extension agents too.
+pub const AGENTS_ENV_VAR: &str = "ZED_TERM_AGENTS";
+
 /// A new path for a terminal's badge file, under the system temp folder.
 pub(crate) fn new_badges_path() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -533,7 +558,8 @@ pub(crate) fn new_badges_path() -> PathBuf {
     ))
 }
 
-/// What `zed-term-badge` writes. The badges belong to the agent process `owner` and,
+/// What `zed-term-badge` writes. The badges belong to the agent process `owner` (or an
+/// ancestor in `ancestors` when the agent was detected dynamically by an extension) and,
 /// under Claude, to the conversation `session`: they stop showing when that agent exits
 /// or `/clear` starts another conversation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,6 +568,8 @@ pub(crate) struct BadgeFile {
     pub(crate) badges: Vec<String>,
     #[serde(default)]
     pub(crate) owner: u32,
+    #[serde(default)]
+    pub(crate) ancestors: Vec<u32>,
     #[serde(default)]
     pub(crate) session: String,
     /// The agent finished its task and expects nothing more.
@@ -595,6 +623,9 @@ pub(crate) struct AgentTracker {
     pub(crate) last_input: Option<String>,
     /// The agent's conversation, so badges pinned before a `/clear` stop showing.
     pub(crate) session_id: Option<String>,
+    pub(crate) conversation_badges: Vec<String>,
+    pub(crate) conversation_done: Option<bool>,
+    pub(crate) conversation_link: Option<String>,
     pub(crate) scan_task: Option<gpui::Task<()>>,
     pub(crate) title_reader: std::sync::Arc<parking_lot::Mutex<sessions::TitleReader>>,
     pub(crate) title_task: Option<gpui::Task<()>>,
@@ -624,18 +655,51 @@ impl AgentTracker {
         })
     }
 
-    pub(crate) fn shown_badges(&self) -> AgentBadges {
+    pub(crate) fn base_badges(&self) -> AgentBadges {
         let file = &self.badges;
-        let owned = self.pid == Some(file.owner)
-            && (file.session.is_empty() || self.session_id.as_ref() == Some(&file.session));
-        if !owned {
-            return AgentBadges::default();
+        let pid_matches = self.pid.is_some_and(|pid| {
+            file.owner == pid || (file.owner == 0 && file.ancestors.contains(&pid))
+        });
+        let session_matches =
+            file.session.is_empty() || self.session_id.as_ref() == Some(&file.session);
+        let file_owned = pid_matches && session_matches;
+
+        let names = if file_owned && !file.badges.is_empty() {
+            file.badges.clone()
+        } else {
+            self.conversation_badges.clone()
+        };
+        let done = if file_owned && file.done {
+            true
+        } else {
+            self.conversation_done.unwrap_or(false)
+        };
+        let link = if file_owned && file.done && !file.link.is_empty() {
+            Some(file.link.clone())
+        } else if done {
+            self.conversation_link
+                .clone()
+                .filter(|link| !link.is_empty())
+        } else {
+            None
+        };
+        AgentBadges { names, done, link }
+    }
+
+    pub(crate) fn shown_badges(&self) -> AgentBadges {
+        let mut badges = self.base_badges();
+        if let Some(style) = &self.icon_style {
+            if let Some(done) = style.done {
+                badges.done = done;
+            }
+            if let Some(link) = &style.link {
+                badges.link = Some(link.clone()).filter(|link| !link.is_empty());
+            }
+            if !badges.done {
+                badges.link = None;
+            }
         }
-        AgentBadges {
-            names: file.badges.clone(),
-            done: file.done,
-            link: Some(file.link.clone()).filter(|link| file.done && !link.is_empty()),
-        }
+        badges
     }
 }
 
@@ -776,6 +840,43 @@ mod tests {
             hold.note(status(AgentPresence::Idle), start + IDLE_HOLD),
             HoldOutcome::Recheck,
             "the hold starts over"
+        );
+    }
+
+    #[test]
+    fn shown_badges_supports_ancestors_and_extension_fallbacks() {
+        let mut tracker = AgentTracker {
+            pid: Some(4200),
+            badges: BadgeFile {
+                badges: vec!["refactor".to_owned()],
+                owner: 0,
+                ancestors: vec![4210, 4200, 1000],
+                session: String::new(),
+                done: true,
+                link: "/tmp/out.rs".to_owned(),
+            },
+            ..AgentTracker::default()
+        };
+        assert_eq!(
+            tracker.shown_badges(),
+            AgentBadges {
+                names: vec!["refactor".to_owned()],
+                done: true,
+                link: Some("/tmp/out.rs".to_owned()),
+            }
+        );
+
+        tracker.badges = BadgeFile::default();
+        tracker.conversation_badges = vec!["tests".to_owned()];
+        tracker.conversation_done = Some(true);
+        tracker.conversation_link = Some("https://example.com".to_owned());
+        assert_eq!(
+            tracker.shown_badges(),
+            AgentBadges {
+                names: vec!["tests".to_owned()],
+                done: true,
+                link: Some("https://example.com".to_owned()),
+            }
         );
     }
 }

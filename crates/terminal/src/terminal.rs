@@ -1158,6 +1158,10 @@ impl TerminalBuilder {
                     agent::BADGES_ENV_VAR.to_string(),
                     badges_path.to_string_lossy().into_owned(),
                 );
+                env.insert(
+                    agent::AGENTS_ENV_VAR.to_string(),
+                    agent::TerminalAgentRegistry::command_prefixes(),
+                );
             }
 
             #[derive(Default)]
@@ -3330,6 +3334,9 @@ impl Terminal {
                     self.agent.description = None;
                     self.agent.last_input = None;
                     self.agent.session_id = None;
+                    self.agent.conversation_badges.clear();
+                    self.agent.conversation_done = None;
+                    self.agent.conversation_link = None;
                     self.agent.icon_style = None;
                     self.agent.badge_styles.clear();
                 }
@@ -3346,6 +3353,9 @@ impl Terminal {
                 self.agent.description = None;
                 self.agent.last_input = None;
                 self.agent.session_id = None;
+                self.agent.conversation_badges.clear();
+                self.agent.conversation_done = None;
+                self.agent.conversation_link = None;
                 self.agent.title_task = None;
                 self.agent.title_read_at = None;
                 self.agent.icon_style = None;
@@ -3395,7 +3405,10 @@ impl Terminal {
                 let changed = this.agent.title != conversation.title
                     || this.agent.description != conversation.description
                     || this.agent.last_input != conversation.last_input
-                    || this.agent.session_id != conversation.session_id;
+                    || this.agent.session_id != conversation.session_id
+                    || this.agent.conversation_badges != conversation.badges
+                    || this.agent.conversation_done != conversation.done
+                    || this.agent.conversation_link != conversation.link;
                 if this.agent.pid == Some(pid) && changed {
                     // A new prompt takes the done mark of the task before it off.
                     if this.agent.last_input.is_some()
@@ -3407,6 +3420,9 @@ impl Terminal {
                     this.agent.description = conversation.description;
                     this.agent.last_input = conversation.last_input;
                     this.agent.session_id = conversation.session_id;
+                    this.agent.conversation_badges = conversation.badges;
+                    this.agent.conversation_done = conversation.done;
+                    this.agent.conversation_link = conversation.link;
                     this.refresh_agent_style(cx);
                     cx.emit(Event::AgentChanged);
                 }
@@ -3455,14 +3471,14 @@ impl Terminal {
         let Some(status) = self.agent.hold.shown() else {
             return;
         };
-        let shown_badges = self.agent.shown_badges();
+        let base_badges = self.agent.base_badges();
         let status_label = self
             .agent
             .status_label
             .as_ref()
             .map(|label| label.to_string());
-        let badge_names = shown_badges.names;
-        let done = shown_badges.done;
+        let badge_names = base_badges.names;
+        let done = base_badges.done;
         self.agent.style_task = Some(cx.spawn(async move |this, cx| {
             let icon_style = agent::TerminalAgentRegistry::style_agent_icon(
                 status.kind,
@@ -3487,6 +3503,8 @@ impl Terminal {
 
     /// Sending the next prompt takes the done mark (and its link) off.
     fn clear_agent_done(&mut self) {
+        self.agent.conversation_done = None;
+        self.agent.conversation_link = None;
         let Some(path) = self.agent.badges_path.clone() else {
             return;
         };

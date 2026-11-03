@@ -19,11 +19,26 @@ usage() {
     sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
-BADGES_JSON="${BASH_SOURCE[0]%/*}/../crates/terminal_view/src/badges.json"
-MAX_BADGES=$(jq -r .max "$BADGES_JSON")
+script_source="${BASH_SOURCE[0]}"
+while [ -L "$script_source" ]; do
+    script_dir=$(cd -P "$(dirname -- "$script_source")" && pwd)
+    script_source=$(readlink "$script_source")
+    [[ "$script_source" != /* ]] && script_source="$script_dir/$script_source"
+done
+script_dir=$(cd -P "$(dirname -- "$script_source")" && pwd)
+BADGES_JSON="${ZED_TERM_BADGES_JSON:-$script_dir/../crates/terminal_view/src/badges.json}"
+if [ -f "$BADGES_JSON" ]; then
+    MAX_BADGES=$(jq -r .max "$BADGES_JSON")
+else
+    MAX_BADGES=2
+fi
 
 list_badges() {
-    jq -r '"Up to \(.max) badges:", (.badges | to_entries[] | "  \(.key | . + (" " * (10 - length))) \(.value.label)")' "$BADGES_JSON"
+    if [ -f "$BADGES_JSON" ]; then
+        jq -r '"Up to \(.max) badges:", (.badges | to_entries[] | "  \(.key | . + (" " * (10 - length))) \(.value.label)")' "$BADGES_JSON"
+    else
+        echo "Up to $MAX_BADGES badges (custom extension badges are also supported)."
+    fi
 }
 
 clear=0
@@ -76,27 +91,50 @@ case "$link" in
     *) link="$PWD/$link" ;;
 esac
 
-# The nearest Claude Code, Grok, Codex or Antigravity process above this command. The
-# native Claude install runs a binary named after its version, so look at argv[0].
+matches_agent_command() {
+    local base="$1"
+    case "$base" in
+        claude* | grok* | codex* | agy | agy-* | antigravity*)
+            return 0
+            ;;
+    esac
+    if [ -n "${ZED_TERM_AGENTS:-}" ]; then
+        local IFS=','
+        for prefix in $ZED_TERM_AGENTS; do
+            prefix=$(tr '[:upper:]' '[:lower:]' <<<"$prefix")
+            if [ -n "$prefix" ] && [[ "$base" == "$prefix"* ]]; then
+                return 0
+            fi
+        done
+    fi
+    return 1
+}
+
+# The nearest coding agent process above this command. The native Claude install runs a
+# binary named after its version, so look at argv[0]. Also record the ancestor PID chain
+# so agents detected dynamically by a WASM extension still own their badges.
 owner=0
+ancestors=()
 pid=$PPID
 while [ "${pid:-0}" -gt 1 ]; do
+    ancestors+=("$pid")
     line=$(ps -o ppid= -o args= -p "$pid" 2>/dev/null) || break
     read -r ppid command _ <<<"$line"
     base=$(basename -- "${command#-}" | tr '[:upper:]' '[:lower:]')
-    case "$base" in
-        claude* | grok* | codex* | agy | agy-* | antigravity*)
-            owner=$pid
-            break
-            ;;
-    esac
+    base="${base%.exe}"
+    base="${base%.bin}"
+    if [ "$owner" -eq 0 ] && matches_agent_command "$base"; then
+        owner=$pid
+        break
+    fi
     pid=$ppid
 done
-if [ "$owner" -eq 0 ]; then
-    echo "No agent (claude, grok, codex, agy) above this command" >&2
+if [ "$owner" -eq 0 ] && [ ${#ancestors[@]} -eq 0 ]; then
+    echo "No agent process above this command" >&2
     exit 1
 fi
 
+ancestors_json=$(printf '%s\n' "${ancestors[@]}" | jq -s '.')
 session=$(tr '[:upper:]' '[:lower:]' <<<"${CLAUDE_CODE_SESSION_ID:-}")
 previous='{}'
 [ -f "$ZED_TERM_BADGES" ] && previous=$(cat "$ZED_TERM_BADGES")
@@ -106,15 +144,22 @@ tmp=$(mktemp "$ZED_TERM_BADGES.XXXXXX")
 jq -n \
     --argjson previous "$previous" \
     --argjson owner "$owner" \
+    --argjson ancestors "$ancestors_json" \
     --arg session "$session" \
     --argjson clear "$clear" \
     --argjson done "$done_" \
     --arg link "$link" \
     '
     # --done keeps the labels the same agent pinned in the same conversation.
-    (($previous | select(.owner == $owner and .session == $session) | .badges) // []) as $kept
+    (($previous | select(
+        .session == $session and (
+            ($owner > 0 and .owner == $owner) or
+            ($owner == 0 and .owner == 0 and (((.ancestors // []) - ($ancestors // [])) | length) < ((.ancestors // []) | length))
+        )
+    ) | .badges) // []) as $kept
     | {
         owner: $owner,
+        ancestors: $ancestors,
         session: $session,
         badges: (if $done == 1 then $kept elif $clear == 1 then [] else $ARGS.positional end),
         done: ($done == 1),
