@@ -50,7 +50,7 @@ impl TitleReader {
         let mut conversation = match kind {
             AgentKind::Claude => self.claude.conversation(pid),
             AgentKind::Grok => grok_conversation(pid),
-            AgentKind::Codex | AgentKind::Custom(_) => None,
+            AgentKind::Codex | AgentKind::Antigravity | AgentKind::Custom(_) => None,
         }
         .unwrap_or_default();
         conversation.title = conversation.title.filter(|title| !title.trim().is_empty());

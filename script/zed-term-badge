@@ -76,8 +76,8 @@ case "$link" in
     *) link="$PWD/$link" ;;
 esac
 
-# The nearest Claude Code, Grok or Codex process above this command. The native
-# Claude install runs a binary named after its version, so look at argv[0].
+# The nearest Claude Code, Grok, Codex or Antigravity process above this command. The
+# native Claude install runs a binary named after its version, so look at argv[0].
 owner=0
 pid=$PPID
 while [ "${pid:-0}" -gt 1 ]; do
@@ -85,7 +85,7 @@ while [ "${pid:-0}" -gt 1 ]; do
     read -r ppid command _ <<<"$line"
     base=$(basename -- "${command#-}" | tr '[:upper:]' '[:lower:]')
     case "$base" in
-        claude* | grok* | codex*)
+        claude* | grok* | codex* | agy | agy-* | antigravity*)
             owner=$pid
             break
             ;;
@@ -93,7 +93,7 @@ while [ "${pid:-0}" -gt 1 ]; do
     pid=$ppid
 done
 if [ "$owner" -eq 0 ]; then
-    echo "No agent (claude, grok, codex) above this command" >&2
+    echo "No agent (claude, grok, codex, agy) above this command" >&2
     exit 1
 fi
 

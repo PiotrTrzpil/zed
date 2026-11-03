@@ -1709,7 +1709,9 @@ impl Terminal {
                 cx.emit(Event::BlinkChanged(blinking));
             }
             TerminalBackendEvent::Bell => {
-                cx.emit(Event::Bell);
+                if self.foreground_agent().is_none() {
+                    cx.emit(Event::Bell);
+                }
             }
             TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
             TerminalBackendEvent::MouseCursorDirty => {
@@ -3189,7 +3191,7 @@ impl Terminal {
             .detach();
     }
 
-    /// The coding agent in the foreground (Claude Code, Grok, Codex), if any.
+    /// The coding agent in the foreground (Claude Code, Grok, Codex, Antigravity), if any.
     pub fn agent(&self) -> Option<agent::AgentInfo> {
         self.agent.info()
     }

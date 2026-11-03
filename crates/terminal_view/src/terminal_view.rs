@@ -140,6 +140,7 @@ fn agent_logo(kind: AgentKind) -> IconName {
         AgentKind::Claude => IconName::AiClaude,
         AgentKind::Grok => IconName::AiXAi,
         AgentKind::Codex => IconName::AiOpenAi,
+        AgentKind::Antigravity => IconName::AiAntigravity,
         AgentKind::Custom(_) => IconName::Terminal,
     }
 }

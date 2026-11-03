@@ -2208,7 +2208,7 @@
       // Drag the inner edge of the list to change it.
       "width": 160,
     },
-    // Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex)
+    // Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex, Antigravity)
     // finishes a turn in a terminal you are not looking at. Its tab is marked either way.
     "agent_ready_bell": false,
     // Whether terminals in the terminal panel show a bar above them with the session's
@@ -2222,6 +2222,7 @@
       { "name": "Claude Code (skip permissions)", "command": "claude --dangerously-skip-permissions" },
       { "name": "Grok", "command": "grok" },
       { "name": "Grok (always approve)", "command": "grok --always-approve" },
+      { "name": "Antigravity", "command": "agy" },
     ],
     // Scrollbar-related settings
     "scrollbar": {

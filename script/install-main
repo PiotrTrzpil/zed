@@ -4,24 +4,45 @@
 # and history; Zed's auto-update has to stay off, or it would bring the official release
 # back. A Homebrew `zed` cask is uninstalled, so `brew upgrade` can't either.
 #
-# Usage: script/install-main [--clean | --clean-all]
-#   --clean      afterwards, delete this build's intermediate files (the app doesn't need
-#                them; the next install builds from scratch)
-#   --clean-all  also delete the dev build that script/run-experimental runs
+# Usage: script/install-main [--clean | --clean-all | --clean-experimental]
+#   --clean               afterwards, delete this build's intermediate files (the app doesn't
+#                         need them; the next install builds from scratch)
+#   --clean-all           also delete the dev build that script/run-experimental runs
+#   --clean-experimental  only delete the builds script/run-experimental runs (debug and
+#                         --release); builds and installs nothing, leaves Zed.app alone
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 clean=0
 clean_all=0
+clean_experimental=0
 for arg in "$@"; do
     case "$arg" in
         --clean) clean=1 ;;
         --clean-all) clean=1 clean_all=1 ;;
-        -h | --help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --clean-experimental) clean_experimental=1 ;;
+        -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $arg" >&2; exit 2 ;;
     esac
 done
+
+if ((clean_experimental)); then
+    if ((clean)); then
+        echo "--clean-experimental doesn't install, so it can't be combined with --clean or --clean-all" >&2
+        exit 2
+    fi
+    if pgrep -f "$PWD/target/(debug|release)/zed" >/dev/null; then
+        echo "The experimental Zed is running; quit it first (cmd-q), then rerun." >&2
+        exit 1
+    fi
+    echo "Deleting the experimental build's data..."
+    # run-experimental builds for the host into target/debug and target/release; the
+    # installed app's build lives under target/<triple>, which these leave alone.
+    cargo clean --profile dev
+    cargo clean --release
+    exit 0
+fi
 
 app=/Applications/Zed.app
 triple="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"

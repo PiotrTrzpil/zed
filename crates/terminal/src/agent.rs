@@ -1,10 +1,11 @@
-//! Coding agents (Claude Code, Grok, Codex) running in a terminal: which one is in the
-//! foreground, whether it is working or waiting on the user, and the title of its
-//! conversation.
+//! Coding agents (Claude Code, Grok, Codex, Antigravity) running in a terminal: which
+//! one is in the foreground, whether it is working or waiting on the user, and the
+//! title of its conversation.
 //!
 //! The status comes from the screen, the way a person reads it: each agent draws a
 //! composer with a spinner above it while it works.
 
+mod antigravity;
 mod claude;
 mod codex;
 mod grok;
@@ -53,6 +54,7 @@ pub enum AgentKind {
     Claude,
     Grok,
     Codex,
+    Antigravity,
     Custom(&'static str),
 }
 
@@ -62,6 +64,7 @@ impl AgentKind {
             "claude" => Self::Claude,
             "grok" => Self::Grok,
             "codex" => Self::Codex,
+            "antigravity" | "agy" => Self::Antigravity,
             other => Self::Custom(intern_str(other)),
         }
     }
@@ -71,6 +74,7 @@ impl AgentKind {
             Self::Claude => "claude",
             Self::Grok => "grok",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
             Self::Custom(id) => id,
         }
     }
@@ -94,6 +98,8 @@ impl AgentKind {
             Some(Self::Claude)
         } else if base.starts_with("codex") {
             Some(Self::Codex)
+        } else if base == "agy" || base.starts_with("agy-") || base.starts_with("antigravity") {
+            Some(Self::Antigravity)
         } else {
             None
         }
@@ -107,6 +113,7 @@ impl AgentKind {
             Self::Claude => "Claude Code",
             Self::Grok => "Grok",
             Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
             Self::Custom(id) => id,
         }
     }
@@ -119,6 +126,7 @@ impl AgentKind {
             Self::Claude => "Claude",
             Self::Grok => "Grok",
             Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
             Self::Custom(id) => id,
         }
     }
@@ -177,6 +185,7 @@ pub fn inspect(kind: AgentKind, lines: &[String]) -> AgentStatus {
         AgentKind::Claude => claude::detect(lines),
         AgentKind::Grok => grok::detect(lines),
         AgentKind::Codex => codex::detect(lines),
+        AgentKind::Antigravity => antigravity::detect(lines),
         AgentKind::Custom(_) => None,
     };
     detected.unwrap_or_else(|| AgentStatus::new(kind, AgentPresence::Empty))
@@ -718,6 +727,14 @@ mod tests {
             Some(AgentKind::Grok)
         );
         assert_eq!(AgentKind::from_command("codex.exe"), Some(AgentKind::Codex));
+        assert_eq!(
+            AgentKind::from_command("agy"),
+            Some(AgentKind::Antigravity)
+        );
+        assert_eq!(
+            AgentKind::from_command("antigravity"),
+            Some(AgentKind::Antigravity)
+        );
         assert_eq!(AgentKind::from_command("-zsh"), None);
         assert_eq!(AgentKind::from_command("2.1.283"), None);
     }

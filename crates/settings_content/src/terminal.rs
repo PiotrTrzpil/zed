@@ -212,7 +212,7 @@ pub struct TerminalSettingsContent {
     pub toolbar: Option<TerminalToolbarContent>,
     /// Tab bar related settings
     pub tab_bar: Option<TerminalTabBarContent>,
-    /// Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex)
+    /// Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex, Antigravity)
     /// finishes a turn in a terminal you are not looking at.
     ///
     /// Default: false

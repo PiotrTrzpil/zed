@@ -32,7 +32,7 @@ static BG_MARK: LazyLock<Regex> =
 static BG_KIND: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)([0-9]+)\s+(command|monitor|loop|subagent)s?\b"));
 static WELCOME: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)ctrl\+w\s*New worktree|No sessions in this directory|Login with grok\.com")
+    regex(r"(?i)^\s*Grok \d|ctrl\+w\s*New worktree|No sessions in this directory|Login with grok\.com")
 });
 static IDLE_TIP: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)◆\s*Recap|^\s*[│┃].*Recap"));
 static WORKED: LazyLock<Regex> =
@@ -107,7 +107,7 @@ fn presence(parsed: &Parsed) -> Option<AgentPresence> {
     if ui_visible(parsed) {
         Some(if looks_busy(parsed) {
             AgentPresence::Busy
-        } else if WELCOME.is_match(&parsed.all) || !has_history(parsed) {
+        } else if !has_history(parsed) {
             AgentPresence::Empty
         } else {
             AgentPresence::Idle
