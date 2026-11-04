@@ -35,7 +35,7 @@ use lsp::LanguageServerName;
 use node_runtime::NodeRuntime;
 use parking_lot::Mutex;
 use project::{DEFAULT_COMPLETION_CONTEXT, Project};
-use release_channel::AppVersion;
+use release_channel::{AppCommitSha, AppVersion};
 use remote::{ConnectionState, RemoteClient, RemoteClientEvent, RemoteConnectionOptions};
 use reqwest_client::ReqwestClient;
 use serde_json::json;
@@ -133,6 +133,7 @@ fn remote_sync_extension_ids(index: &ExtensionIndex) -> Vec<String> {
 #[test]
 fn remote_sync_includes_language_dependencies() {
     let index = ExtensionIndex {
+        zed_commit_sha: None,
         extensions: [
             (
                 "bar-language".into(),
@@ -180,6 +181,7 @@ fn remote_sync_includes_language_dependencies() {
 #[test]
 fn remote_sync_keeps_shared_language_dependency_once() {
     let index = ExtensionIndex {
+        zed_commit_sha: None,
         extensions: [
             (
                 "aaa-lsp".into(),
@@ -227,6 +229,7 @@ fn remote_sync_keeps_shared_language_dependency_once() {
 #[test]
 fn remote_sync_keeps_remote_loadable_extensions_without_language_dependency() {
     let index = ExtensionIndex {
+        zed_commit_sha: None,
         extensions: [(
             "foo".into(),
             remote_sync_entry(
@@ -250,6 +253,7 @@ fn remote_sync_keeps_remote_loadable_extensions_without_language_dependency() {
 #[test]
 fn remote_sync_keeps_debug_adapters() {
     let index = ExtensionIndex {
+        zed_commit_sha: None,
         extensions: [(
             "foo".into(),
             remote_sync_entry(
@@ -371,6 +375,7 @@ async fn test_extension_store(cx: &mut TestAppContext) {
     .await;
 
     let mut expected_index = ExtensionIndex {
+        zed_commit_sha: None,
         extensions: [
             (
                 "zed-ruby".into(),
@@ -774,6 +779,85 @@ async fn test_extension_store(cx: &mut TestAppContext) {
             [LanguageName::new_static("Plain Text")]
         );
         assert_eq!(language_registry.grammar_names(), []);
+    });
+}
+
+#[gpui::test]
+async fn test_extension_index_is_rebuilt_by_a_different_zed_build(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| AppCommitSha::set_global(AppCommitSha::new("new-build".into()), cx));
+
+    let fs = FakeFs::new(cx.executor());
+    let http_client = FakeHttpClient::with_200_response();
+    fs.insert_tree(
+        "/the-extension-dir",
+        json!({
+            "installed": {
+                "zed-monokai": {
+                    "extension.json": r#"{
+                        "id": "zed-monokai",
+                        "name": "Zed Monokai",
+                        "version": "2.0.0"
+                    }"#
+                }
+            }
+        }),
+    )
+    .await;
+
+    let load_store = |cx: &mut TestAppContext| {
+        cx.new(|cx| {
+            ExtensionStore::new(
+                PathBuf::from("/the-extension-dir"),
+                None,
+                Arc::new(ExtensionHostProxy::new()),
+                fs.clone(),
+                http_client.clone(),
+                http_client.clone(),
+                None,
+                NodeRuntime::unavailable(),
+                cx,
+            )
+        })
+    };
+    // Written after `installed`, so only the build check can make it stale.
+    let save_empty_index = async |zed_commit_sha: &str| {
+        fs.save(
+            Path::new("/the-extension-dir/index.json"),
+            &format!(r#"{{"zed_commit_sha":"{zed_commit_sha}","extensions":{{}},"themes":{{}},"languages":{{}}}}"#)
+                .as_str()
+                .into(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    };
+    let indexed_extensions = |store: &Entity<ExtensionStore>, cx: &mut TestAppContext| {
+        store.read_with(cx, |store, _| {
+            store
+                .extension_index
+                .extensions
+                .keys()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    save_empty_index("new-build").await;
+    let store = load_store(cx);
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    assert!(indexed_extensions(&store, cx).is_empty());
+    drop(store);
+
+    save_empty_index("old-build").await;
+    let store = load_store(cx);
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    assert_eq!(indexed_extensions(&store, cx), ["zed-monokai"]);
+    store.read_with(cx, |store, _| {
+        assert_eq!(
+            store.extension_index.zed_commit_sha.as_deref(),
+            Some("new-build")
+        );
     });
 }
 

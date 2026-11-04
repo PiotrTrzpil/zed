@@ -42,7 +42,7 @@ use language::{
 };
 use node_runtime::NodeRuntime;
 use project::{ContextProviderWithTasks, Project};
-use release_channel::ReleaseChannel;
+use release_channel::{AppCommitSha, ReleaseChannel};
 use remote::{ConnectionState, RemoteClient, RemoteClientEvent};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -221,6 +221,10 @@ impl Global for GlobalExtensionStore {}
 
 #[derive(Debug, Deserialize, Serialize, Default, PartialEq, Eq)]
 pub struct ExtensionIndex {
+    /// The commit of the Zed build that wrote this index. Manifests are stored as that build
+    /// parsed them, so fields it didn't know about are missing; a different build rebuilds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zed_commit_sha: Option<String>,
     pub extensions: BTreeMap<Arc<str>, ExtensionIndexEntry>,
     pub themes: BTreeMap<Arc<str>, ExtensionIndexThemeEntry>,
     #[serde(default)]
@@ -427,16 +431,19 @@ impl ExtensionStore {
             });
 
         // Normally, there is no need to rebuild the index. But if the index file
-        // is invalid or is out-of-date according to the filesystem mtimes, then
-        // it must be asynchronously rebuilt.
+        // is invalid, out-of-date according to the filesystem mtimes, or was
+        // written by a different Zed build, then it must be asynchronously rebuilt.
+        let zed_commit_sha = AppCommitSha::try_global(cx).map(|sha| sha.full());
         let mut extension_index = ExtensionIndex::default();
         let mut extension_index_needs_rebuild = true;
         if let Ok(index_content) = index_content
-            && let Some(index) = serde_json::from_str(&index_content).log_err()
+            && let Some(index) = serde_json::from_str::<ExtensionIndex>(&index_content).log_err()
         {
+            let written_by_this_build = index.zed_commit_sha == zed_commit_sha;
             extension_index = index;
-            if let (Ok(Some(index_metadata)), Ok(Some(extensions_metadata))) =
-                (index_metadata, extensions_metadata)
+            if written_by_this_build
+                && let (Ok(Some(index_metadata)), Ok(Some(extensions_metadata))) =
+                    (index_metadata, extensions_metadata)
                 && index_metadata
                     .mtime
                     .bad_is_greater_than(extensions_metadata.mtime)
@@ -1768,9 +1775,13 @@ impl ExtensionStore {
         let extensions_dir = self.installed_dir.clone();
         let index_path = self.index_path.clone();
         let proxy = self.proxy.clone();
+        let zed_commit_sha = AppCommitSha::try_global(cx).map(|sha| sha.full());
         cx.background_spawn(async move {
             let start_time = Instant::now();
-            let mut index = ExtensionIndex::default();
+            let mut index = ExtensionIndex {
+                zed_commit_sha,
+                ..ExtensionIndex::default()
+            };
 
             fs.create_dir(&work_dir).await.log_err();
             fs.create_dir(&extensions_dir).await.log_err();
