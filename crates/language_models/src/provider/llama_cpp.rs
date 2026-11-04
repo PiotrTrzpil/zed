@@ -138,14 +138,7 @@ impl State {
                 Ok(()) => Ok(()),
                 Err(err) => {
                     // A refused connection means the server isn't running yet, not an error.
-                    let connection_refused = err.chain().any(|cause| {
-                        cause
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|io_err| {
-                                io_err.kind() == std::io::ErrorKind::ConnectionRefused
-                            })
-                    });
-                    if connection_refused {
+                    if crate::provider::is_connection_refused(&err) {
                         Err(AuthenticateError::ConnectionRefused)
                     } else {
                         Err(AuthenticateError::Other(err))
@@ -343,7 +336,9 @@ impl State {
                     result.as_ref().err().map(|error| format!("{error:#}"));
             })
             .ok();
-            result.log_err();
+            if let Err(error) = &result {
+                crate::provider::log_local_fetch_models_error("llama.cpp", error);
+            }
         });
         self.fetch_model_task.replace(task);
     }

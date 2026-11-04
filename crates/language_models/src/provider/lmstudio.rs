@@ -23,7 +23,6 @@ use std::sync::LazyLock;
 use std::{collections::BTreeMap, sync::Arc};
 use ui::{ButtonLike, ConfiguredApiCard, Divider, List, ListBulletItem, Tooltip, prelude::*};
 use ui_input::InputField;
-use util::ResultExt;
 
 use crate::AllLanguageModelSettings;
 use language_model::chat_completion::ChatCompletionEventMapper;
@@ -132,7 +131,9 @@ impl State {
                     result.as_ref().err().map(|error| format!("{error:#}"));
             })
             .ok();
-            result.log_err();
+            if let Err(error) = &result {
+                crate::provider::log_local_fetch_models_error("LM Studio", error);
+            }
         });
         self.fetch_model_task.replace(task);
     }
@@ -157,19 +158,8 @@ impl State {
             match fetch_models_task.await {
                 Ok(()) => Ok(()),
                 Err(err) => {
-                    // If any cause in the error chain is an std::io::Error with
-                    // ErrorKind::ConnectionRefused, treat this as "credentials not found"
-                    // (i.e. LM Studio not running).
-                    let mut connection_refused = false;
-                    for cause in err.chain() {
-                        if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
-                            if io_err.kind() == std::io::ErrorKind::ConnectionRefused {
-                                connection_refused = true;
-                                break;
-                            }
-                        }
-                    }
-                    if connection_refused {
+                    // A refused connection means LM Studio isn't running, not an error.
+                    if crate::provider::is_connection_refused(&err) {
                         Err(AuthenticateError::ConnectionRefused)
                     } else {
                         Err(AuthenticateError::Other(err))

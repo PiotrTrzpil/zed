@@ -26,6 +26,25 @@ pub mod x_ai_subscribed;
 
 const COMMON_RESERVED_HEADER_NAMES: &[&str] = &["Authorization", "Content-Type", "Accept"];
 
+pub(crate) fn is_connection_refused(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_error| io_error.kind() == std::io::ErrorKind::ConnectionRefused)
+    })
+}
+
+/// Local providers fetch models on every startup, and a refused connection only
+/// means the server isn't running, so it's logged at debug level. The error is
+/// still shown in the provider's configuration view.
+pub(crate) fn log_local_fetch_models_error(provider_name: &str, error: &anyhow::Error) {
+    if is_connection_refused(error) {
+        log::debug!("{provider_name} server is not reachable: {error:#}");
+    } else {
+        log::error!("failed to fetch {provider_name} models: {error:#}");
+    }
+}
+
 /// Validate the user-supplied custom-headers map once at settings load time,
 /// dropping reserved or malformed entries (each with a `log::warn!`) and
 /// returning a typed `CustomHeaders` ready to be appended to outgoing requests.

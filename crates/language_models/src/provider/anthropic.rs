@@ -98,8 +98,13 @@ impl State {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             if result.is_ok() {
-                this.update(cx, |this, cx| this.restart_fetch_models_task(cx))
-                    .ok();
+                // A missing key also loads successfully, and there's nothing to fetch without one.
+                this.update(cx, |this, cx| {
+                    if this.is_authenticated() {
+                        this.restart_fetch_models_task(cx);
+                    }
+                })
+                .ok();
             }
             result
         })
