@@ -192,6 +192,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         self.tab_content_text(0, cx)
     }
 
+    /// File name used when Save writes an untitled Scratchpad buffer into the managed folder.
+    /// `None` keeps the normal save dialog.
+    fn scratch_save_name(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
         None
     }
@@ -484,6 +490,9 @@ pub trait ItemHandle: 'static + Send {
     fn tab_content(&self, params: TabContentParams, window: &Window, cx: &App) -> AnyElement;
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString;
     fn suggested_filename(&self, cx: &App) -> SharedString;
+    fn scratch_save_name(&self, cx: &App) -> Option<SharedString> {
+        None
+    }
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent>;
@@ -635,6 +644,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn suggested_filename(&self, cx: &App) -> SharedString {
         self.read(cx).suggested_filename(cx)
+    }
+
+    fn scratch_save_name(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).scratch_save_name(cx)
     }
 
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon> {

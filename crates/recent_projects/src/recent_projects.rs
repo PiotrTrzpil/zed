@@ -51,6 +51,15 @@ use workspace::{
 };
 use zed_actions::{OpenDevContainer, OpenRecent, OpenRemote};
 
+pub(crate) fn is_scratchpad_workspace(workspace: &RecentWorkspace) -> bool {
+    workspace::scratchpad::paths_include_scratchpad(&workspace.paths)
+        || workspace::scratchpad::paths_include_scratchpad(&workspace.identity_paths)
+}
+
+pub(crate) fn pin_scratchpad_first(workspaces: &mut Vec<RecentWorkspace>) {
+    workspaces.sort_by_key(|workspace| !is_scratchpad_workspace(workspace));
+}
+
 actions!(
     recent_projects,
     [ToggleActionsMenu, RemoveSelected, AddToWorkspace,]
@@ -891,7 +900,8 @@ impl RecentProjectsDelegate {
         }
     }
 
-    pub fn set_workspaces(&mut self, workspaces: Vec<RecentWorkspace>) {
+    pub fn set_workspaces(&mut self, mut workspaces: Vec<RecentWorkspace>) {
+        pin_scratchpad_first(&mut workspaces);
         self.workspaces = workspaces;
     }
 
@@ -1020,12 +1030,16 @@ impl PickerDelegate for RecentProjectsDelegate {
             .enumerate()
             .filter(|(_, workspace)| self.is_valid_recent_candidate(workspace, cx))
             .map(|(id, workspace)| {
-                let combined_string = workspace
-                    .identity_paths
-                    .ordered_paths()
-                    .map(|path| path.compact().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .concat();
+                let combined_string = if is_scratchpad_workspace(workspace) {
+                    "Scratchpad".to_string()
+                } else {
+                    workspace
+                        .identity_paths
+                        .ordered_paths()
+                        .map(|path| path.compact().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .concat()
+                };
                 StringMatchCandidate::new(id, &combined_string)
             })
             .collect();
@@ -1485,16 +1499,21 @@ impl PickerDelegate for RecentProjectsDelegate {
                     .ordered_paths()
                     .map(|p| p.compact().to_string_lossy().to_string())
                     .collect();
-                let tooltip_path: SharedString = match &location {
-                    SerializedWorkspaceLocation::Remote(options) => {
-                        let host = options.display_name();
-                        if ordered_paths.len() == 1 {
-                            format!("{} ({})", ordered_paths[0], host).into()
-                        } else {
-                            format!("{}\n({})", ordered_paths.join("\n"), host).into()
+                let scratchpad = is_scratchpad_workspace(workspace);
+                let tooltip_path: SharedString = if scratchpad {
+                    "Scratchpad".into()
+                } else {
+                    match &location {
+                        SerializedWorkspaceLocation::Remote(options) => {
+                            let host = options.display_name();
+                            if ordered_paths.len() == 1 {
+                                format!("{} ({})", ordered_paths[0], host).into()
+                            } else {
+                                format!("{}\n({})", ordered_paths.join("\n"), host).into()
+                            }
                         }
+                        _ => ordered_paths.join("\n").into(),
                     }
-                    _ => ordered_paths.join("\n").into(),
                 };
 
                 let mut path_start_offset = 0;
@@ -1522,11 +1541,27 @@ impl PickerDelegate for RecentProjectsDelegate {
                     _ => None,
                 };
 
-                let highlighted_match = HighlightedMatchWithPaths {
-                    prefix,
-                    match_label: HighlightedMatch::join(match_labels.into_iter().flatten(), ", "),
-                    paths,
-                    active: false,
+                let highlighted_match = if scratchpad {
+                    HighlightedMatchWithPaths {
+                        prefix: None,
+                        match_label: HighlightedMatch {
+                            text: "Scratchpad".into(),
+                            highlight_positions: hit.positions.clone(),
+                            color: Color::Default,
+                        },
+                        paths: Vec::new(),
+                        active: false,
+                    }
+                } else {
+                    HighlightedMatchWithPaths {
+                        prefix,
+                        match_label: HighlightedMatch::join(
+                            match_labels.into_iter().flatten(),
+                            ", ",
+                        ),
+                        paths,
+                        active: false,
+                    }
                 };
 
                 let focus_handle = self.focus_handle.clone();
@@ -1548,7 +1583,7 @@ impl PickerDelegate for RecentProjectsDelegate {
 
                 let secondary_actions = h_flex()
                     .gap_px()
-                    .when(is_local, |this| {
+                    .when(is_local && !scratchpad, |this| {
                         this.child(
                             IconButton::new("add_to_workspace", IconName::FolderInclude)
                                 .icon_size(IconSize::Small)
@@ -2153,6 +2188,15 @@ impl RecentProjectsDelegate {
 
         workspace.update(cx, |workspace, cx| {
             if workspace.database_id() == Some(candidate_workspace_id) {
+                return;
+            }
+            if workspace::scratchpad::paths_include_scratchpad(&candidate_workspace_paths) {
+                let app_state = workspace.app_state().clone();
+                cx.spawn(async move |_workspace, cx| {
+                    cx.update(|cx| workspace::scratchpad::open(Vec::new(), app_state, cx))
+                        .await
+                })
+                .detach_and_log_err(cx);
                 return;
             }
             match candidate_workspace_location {

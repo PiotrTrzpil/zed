@@ -40,6 +40,7 @@ pub struct OpenRequest {
     pub diff_paths: Vec<[String; 2]>,
     pub diff_all: bool,
     pub dev_container: bool,
+    pub scratch: bool,
     pub open_channel_notes: Vec<(u64, Option<String>)>,
     pub join_channel: Option<u64>,
     pub remote_connection: Option<RemoteConnectionOptions>,
@@ -130,6 +131,7 @@ impl OpenRequest {
             && self.remote_connection.is_none()
             && self.join_channel.is_none()
             && self.open_channel_notes.is_empty()
+            && !self.scratch
     }
 
     pub fn parse(request: RawOpenRequest, cx: &App) -> Result<Self> {
@@ -138,6 +140,7 @@ impl OpenRequest {
         this.diff_paths = request.diff_paths;
         this.diff_all = request.diff_all;
         this.dev_container = request.dev_container;
+        this.scratch = request.scratch;
         this.open_behavior = request.open_behavior;
         if let Some(wsl) = request.wsl {
             let (user, distro_name) = if let Some((user, distro)) = wsl.split_once('@') {
@@ -385,6 +388,7 @@ pub struct RawOpenRequest {
     pub diff_paths: Vec<[String; 2]>,
     pub diff_all: bool,
     pub dev_container: bool,
+    pub scratch: bool,
     pub wsl: Option<String>,
     pub open_behavior: Option<cli::OpenBehavior>,
 }
@@ -594,7 +598,50 @@ pub async fn handle_cli_connection(
                 user_data_dir: _,
                 dev_container,
                 cwd,
+                scratch,
             } => {
+                if scratch {
+                    cx.update(|cx| cx.activate(true));
+                    let paths_with_position =
+                        derive_paths_with_position(app_state.fs.as_ref(), paths).await;
+                    let extra_paths = paths_with_position
+                        .iter()
+                        .map(|path| path.path.clone())
+                        .collect();
+                    let open_task = cx.update(|cx| {
+                        workspace::scratchpad::open(extra_paths, app_state.clone(), cx)
+                    });
+                    match open_task.await {
+                        Ok(open_result) => {
+                            let items_for_navigation = open_result
+                                .opened_items
+                                .iter()
+                                .map(|item| {
+                                    item.as_ref()
+                                        .and_then(|result| result.as_ref().ok())
+                                        .cloned()
+                                })
+                                .collect::<Vec<_>>();
+                            navigate_to_positions(
+                                &open_result.window,
+                                items_for_navigation,
+                                &paths_with_position,
+                                cx,
+                            );
+                            responses.send(CliResponse::Exit { status: 0 }).log_err();
+                        }
+                        Err(error) => {
+                            responses
+                                .send(CliResponse::Stderr {
+                                    message: format!("{error:#}"),
+                                })
+                                .log_err();
+                            responses.send(CliResponse::Exit { status: 1 }).log_err();
+                        }
+                    }
+                    return;
+                }
+
                 if !urls.is_empty() {
                     cx.update(|cx| {
                         match OpenRequest::parse(
@@ -603,6 +650,7 @@ pub async fn handle_cli_connection(
                                 diff_paths,
                                 diff_all,
                                 dev_container,
+                                scratch,
                                 wsl,
                                 open_behavior: Some(open_behavior),
                             },
@@ -2449,6 +2497,7 @@ mod tests {
             user_data_dir: None,
             dev_container: false,
             cwd: None,
+            scratch: false,
         }
     }
 
@@ -2468,6 +2517,7 @@ mod tests {
             user_data_dir: None,
             dev_container: false,
             cwd: None,
+            scratch: false,
         }
     }
 

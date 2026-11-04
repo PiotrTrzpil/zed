@@ -15,6 +15,7 @@ pub mod path_list {
 }
 pub mod path_link;
 mod persistence;
+pub mod scratchpad;
 pub mod searchable;
 pub mod security_modal;
 pub mod shared_screen;
@@ -438,6 +439,8 @@ actions!(
         NewSearch,
         /// Opens a new window.
         NewWindow,
+        /// Opens the Scratchpad workspace.
+        OpenScratchpad,
         /// Opens multiple files.
         OpenFiles,
         /// Opens the current location in terminal.
@@ -1654,6 +1657,8 @@ pub struct Workspace {
     persisted_recent_navigation_history: Vec<PathBuf>,
     last_active_project_path: Option<ProjectPath>,
     restoring_workspace: bool,
+    /// Untitled Scratchpad editors kept alive so Reopen Closed Item can restore them.
+    closed_scratch_items: Vec<Box<dyn ItemHandle>>,
 }
 
 impl EventEmitter<Event> for Workspace {}
@@ -2163,6 +2168,7 @@ impl Workspace {
             persisted_recent_navigation_history: Vec::new(),
             last_active_project_path: None,
             restoring_workspace: false,
+            closed_scratch_items: Vec::new(),
         }
     }
 
@@ -3283,6 +3289,18 @@ impl Workspace {
         cb: &mut dyn FnMut(&mut NavHistory, &mut App) -> Option<NavigationEntry>,
         cx: &mut Context<Workspace>,
     ) -> Task<Result<()>> {
+        enum PendingNavigation {
+            OpenPath {
+                project_path: ProjectPath,
+                abs_path: Option<PathBuf>,
+                entry: NavigationEntry,
+            },
+            Revive {
+                item: Box<dyn ItemHandle>,
+                entry: NavigationEntry,
+            },
+        }
+
         let to_load = if let Some(pane) = pane.upgrade() {
             pane.update(cx, |pane, cx| {
                 window.focus(&pane.focus_handle(cx), cx);
@@ -3309,13 +3327,21 @@ impl Workspace {
                         if navigated {
                             break None;
                         }
-                    } else {
+                    } else if let Some((project_path, abs_path)) =
+                        pane.nav_history().path_for_item(entry.item.id())
+                    {
                         // If the item is no longer present in this pane, then retrieve its
                         // path info in order to reopen it.
-                        if let Some((project_path, abs_path)) =
-                            pane.nav_history().path_for_item(entry.item.id())
+                        break Some(PendingNavigation::OpenPath {
+                            project_path,
+                            abs_path,
+                            entry,
+                        });
+                    } else if let Some(item) = entry.item.upgrade() {
+                        if item.project_path(cx).is_none()
+                            && item.buffer_kind(cx) == ItemBufferKind::Singleton
                         {
-                            break Some((project_path, abs_path, entry));
+                            break Some(PendingNavigation::Revive { item, entry });
                         }
                     }
                 }
@@ -3324,7 +3350,33 @@ impl Workspace {
             None
         };
 
-        if let Some((project_path, abs_path, entry)) = to_load {
+        let PendingNavigation::OpenPath {
+            project_path,
+            abs_path,
+            entry,
+        } = (match to_load {
+            Some(PendingNavigation::Revive { item, entry }) => {
+                let Some(pane) = pane.upgrade() else {
+                    return Task::ready(Ok(()));
+                };
+                pane.update(cx, |pane, _| pane.nav_history_mut().set_mode(mode));
+                self.add_item(pane.clone(), item, None, true, true, window, cx);
+                pane.update(cx, |pane, cx| {
+                    if let Some(data) = entry.data {
+                        if let Some(active_item) = pane.active_item() {
+                            active_item.navigate(data, window, cx);
+                        }
+                    }
+                    pane.nav_history_mut().set_mode(NavigationMode::Normal);
+                });
+                return Task::ready(Ok(()));
+            }
+            Some(pending) => pending,
+            None => return Task::ready(Ok(())),
+        })
+        else {
+            return Task::ready(Ok(()));
+        };
             // If the item was no longer present, then load it again from its previous path, first try the local path
             let open_by_project_path = self.load_path(project_path.clone(), window, cx);
 
@@ -3400,9 +3452,6 @@ impl Workspace {
 
                 Ok(())
             })
-        } else {
-            Task::ready(Ok(()))
-        }
     }
 
     pub fn go_back(
@@ -3839,12 +3888,13 @@ impl Workspace {
                 || save_last_workspace
                 || this
                     .read_with(cx, |workspace, cx| {
-                        workspace
-                            .project
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .is_some()
+                        workspace.is_scratchpad(cx)
+                            || workspace
+                                .project
+                                .read(cx)
+                                .visible_worktrees(cx)
+                                .next()
+                                .is_some()
                     })
                     .unwrap_or(false);
             let save_result = this
@@ -6367,6 +6417,7 @@ impl Workspace {
                         pane.nav_history_mut().remove_item(item.item_id())
                     });
                 }
+                self.on_scratchpad_item_removed(item, cx);
                 cx.emit(Event::ActiveItemChanged);
                 self.update_window_edited(window, cx);
                 if let hash_map::Entry::Occupied(entry) = self.panes_by_item.entry(item.item_id())
@@ -6924,7 +6975,11 @@ impl Workspace {
         let needs = WindowTitleNeeds::from_template(template);
         let context =
             Self::window_title_context(&project, active_project_path.as_ref(), &needs, cx);
-        let mut title = render_window_title_format(template, separator, &context);
+        let mut title = if self.is_scratchpad(cx) {
+            "Scratchpad".to_string()
+        } else {
+            render_window_title_format(template, separator, &context)
+        };
         // Keep the normal title when a custom template resolves entirely to
         // empty or unknown placeholders.
         if title.trim().is_empty()
@@ -7731,6 +7786,69 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    pub fn is_scratchpad(&self, cx: &App) -> bool {
+        scratchpad::project_is_scratchpad(self.project.read(cx), cx)
+    }
+
+    fn on_scratchpad_item_removed(&mut self, item: &Box<dyn ItemHandle>, cx: &mut Context<Self>) {
+        if !self.is_scratchpad(cx) {
+            return;
+        }
+
+        if item.project_path(cx).is_none() && item.buffer_kind(cx) == ItemBufferKind::Singleton {
+            if let Some(task) = item
+                .to_serializable_item_handle(cx)
+                .and_then(|handle| handle.serialize(self, true, cx))
+            {
+                task.detach_and_log_err(cx);
+            }
+            self.retain_closed_scratch_item(item);
+            return;
+        }
+
+        self.detach_external_scratch_file(item, cx);
+    }
+
+    fn retain_closed_scratch_item(&mut self, item: &dyn ItemHandle) {
+        let item_id = item.item_id();
+        self.closed_scratch_items
+            .retain(|closed| closed.item_id() != item_id);
+        self.closed_scratch_items.push(item.boxed_clone());
+        const MAX_CLOSED_SCRATCH_ITEMS: usize = 32;
+        if self.closed_scratch_items.len() > MAX_CLOSED_SCRATCH_ITEMS {
+            let overflow = self.closed_scratch_items.len() - MAX_CLOSED_SCRATCH_ITEMS;
+            self.closed_scratch_items.drain(0..overflow);
+        }
+    }
+
+    fn detach_external_scratch_file(&mut self, item: &dyn ItemHandle, cx: &mut Context<Self>) {
+        let Some(project_path) = item.project_path(cx) else {
+            return;
+        };
+        let worktree_id = project_path.worktree_id;
+        let should_remove = self.project.read(cx).worktree_for_id(worktree_id, cx).is_some_and(
+            |worktree| {
+                let worktree = worktree.read(cx);
+                worktree.is_single_file()
+                    && !scratchpad::is_inside_scratchpad(worktree.abs_path().as_ref())
+            },
+        );
+        if !should_remove {
+            return;
+        }
+        let still_open = self.items(cx).any(|open_item| {
+            open_item
+                .project_path(cx)
+                .is_some_and(|path| path.worktree_id == worktree_id)
+        });
+        if still_open {
+            return;
+        }
+        self.project.update(cx, |project, cx| {
+            project.remove_worktree(worktree_id, cx);
+        });
     }
 
     pub fn database_id(&self) -> Option<WorkspaceId> {

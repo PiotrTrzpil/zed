@@ -15,6 +15,7 @@ use crate::{
     workspace_settings::{AutosaveSetting, FocusFollowsMouse, TabBarSettings, WorkspaceSettings},
 };
 use anyhow::Result;
+use fs::Fs;
 use collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use futures::{StreamExt, stream::FuturesUnordered};
 use git::{CopyFilePermalink, OpenFilePermalink};
@@ -565,6 +566,43 @@ pub enum Side {
 enum PinOperation {
     Pin,
     Unpin,
+}
+
+async fn scratchpad_instant_save_path(
+    pane: &Entity<Pane>,
+    item: &dyn ItemHandle,
+    save_intent: SaveIntent,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<PathBuf>> {
+    if !matches!(
+        save_intent,
+        SaveIntent::Save
+            | SaveIntent::FormatAndSave
+            | SaveIntent::SaveWithoutFormat
+            | SaveIntent::SaveAll
+            | SaveIntent::Overwrite
+    ) {
+        return Ok(None);
+    }
+
+    let prepared = pane.update(cx, |pane, cx| {
+        let workspace = pane.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        if !workspace.is_scratchpad(cx) {
+            return None;
+        }
+        let file_name = item.scratch_save_name(cx)?;
+        Some((file_name, workspace.app_state().fs.clone()))
+    })?;
+    let Some((file_name, fs)) = prepared else {
+        return Ok(None);
+    };
+
+    let directory = crate::scratchpad::directory();
+    fs.create_dir(&directory).await?;
+    Ok(Some(
+        crate::scratchpad::unique_path(&directory, &file_name, fs.as_ref()).await,
+    ))
 }
 
 impl Pane {
@@ -1951,6 +1989,14 @@ impl Pane {
     // save it. That said, if you still have the buffer open in a different pane
     // we can close this one without fear of losing data.
     pub fn skip_save_on_close(item: &dyn ItemHandle, workspace: &Workspace, cx: &App) -> bool {
+        // Untitled Scratchpad tabs are already in EditorDb. Closing one never asks to save.
+        if workspace.is_scratchpad(cx)
+            && item.project_path(cx).is_none()
+            && item.buffer_kind(cx) == ItemBufferKind::Singleton
+        {
+            return true;
+        }
+
         let mut dirty_project_item_ids = Vec::new();
         item.for_each_project_item(cx, &mut |project_item_id, project_item| {
             if project_item.is_dirty() {
@@ -2512,25 +2558,32 @@ impl Pane {
                 })?
                 .await?;
             } else if can_save_as && is_singleton {
-                let suggested_name =
-                    cx.update(|_window, cx| item.suggested_filename(cx).to_string())?;
-                let new_path = pane.update_in(cx, |pane, window, cx| {
-                    pane.activate_item(item_ix, true, true, window, cx);
-                    pane.workspace.update(cx, |workspace, cx| {
-                        let lister = if workspace.project().read(cx).is_local() {
-                            DirectoryLister::Local(
-                                workspace.project().clone(),
-                                workspace.app_state().fs.clone(),
-                            )
-                        } else {
-                            DirectoryLister::Project(workspace.project().clone())
-                        };
-                        workspace.prompt_for_new_path(lister, Some(suggested_name), window, cx)
-                    })
-                })??;
-                let Some(new_path) = new_path.await.ok().flatten().into_iter().flatten().next()
-                else {
-                    return Ok(false);
+                let managed_path =
+                    scratchpad_instant_save_path(&pane, item, save_intent, cx).await?;
+                let new_path = if let Some(new_path) = managed_path {
+                    new_path
+                } else {
+                    let suggested_name =
+                        cx.update(|_window, cx| item.suggested_filename(cx).to_string())?;
+                    let new_path = pane.update_in(cx, |pane, window, cx| {
+                        pane.activate_item(item_ix, true, true, window, cx);
+                        pane.workspace.update(cx, |workspace, cx| {
+                            let lister = if workspace.project().read(cx).is_local() {
+                                DirectoryLister::Local(
+                                    workspace.project().clone(),
+                                    workspace.app_state().fs.clone(),
+                                )
+                            } else {
+                                DirectoryLister::Project(workspace.project().clone())
+                            };
+                            workspace.prompt_for_new_path(lister, Some(suggested_name), window, cx)
+                        })
+                    })??;
+                    let Some(new_path) = new_path.await.ok().flatten().into_iter().flatten().next()
+                    else {
+                        return Ok(false);
+                    };
+                    new_path
                 };
 
                 let project_path = pane.update(cx, |pane, cx| {

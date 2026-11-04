@@ -122,7 +122,8 @@ pub struct SidebarRecentProjectsDelegate {
 }
 
 impl SidebarRecentProjectsDelegate {
-    pub fn set_workspaces(&mut self, workspaces: Vec<RecentWorkspace>) {
+    pub fn set_workspaces(&mut self, mut workspaces: Vec<RecentWorkspace>) {
+        crate::pin_scratchpad_first(&mut workspaces);
         self.has_any_non_local_projects = workspaces
             .iter()
             .any(|workspace| !matches!(workspace.location, SerializedWorkspaceLocation::Local));
@@ -187,12 +188,16 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
                         .any(|key| key.matches_identity(&workspace.project_group_key()))
             })
             .map(|(id, workspace)| {
-                let combined_string = workspace
-                    .identity_paths
-                    .ordered_paths()
-                    .map(|path| path.compact().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .concat();
+                let combined_string = if crate::is_scratchpad_workspace(workspace) {
+                    "Scratchpad".to_string()
+                } else {
+                    workspace
+                        .identity_paths
+                        .ordered_paths()
+                        .map(|path| path.compact().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .concat()
+                };
                 StringMatchCandidate::new(id, &combined_string)
             })
             .collect();
@@ -232,6 +237,19 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+
+        if crate::is_scratchpad_workspace(recent_workspace) {
+            workspace.update(cx, |workspace, cx| {
+                let app_state = workspace.app_state().clone();
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.update(|app_cx| workspace::scratchpad::open(Vec::new(), app_state, app_cx))
+                        .await
+                })
+                .detach_and_prompt_err("Failed to open Scratchpad", window, cx, |_, _, _| None);
+            });
+            cx.emit(DismissEvent);
+            return;
+        }
 
         match &recent_workspace.location {
             SerializedWorkspaceLocation::Local => {
@@ -300,13 +318,17 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
         let hit = self.filtered_workspaces.get(ix)?;
         let workspace = self.workspaces.get(hit.candidate_id)?;
 
+        let scratchpad = crate::is_scratchpad_workspace(workspace);
         let ordered_paths: Vec<_> = workspace
             .identity_paths
             .ordered_paths()
             .map(|p| p.compact().to_string_lossy().to_string())
             .collect();
 
-        let tooltip_path: SharedString = match &workspace.location {
+        let tooltip_path: SharedString = if scratchpad {
+            "Scratchpad".into()
+        } else {
+            match &workspace.location {
             SerializedWorkspaceLocation::Remote(options) => {
                 let host = options.display_name();
                 if ordered_paths.len() == 1 {
@@ -315,7 +337,8 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
                     format!("{}\n({})", ordered_paths.join("\n"), host).into()
                 }
             }
-            _ => ordered_paths.join("\n").into(),
+                _ => ordered_paths.join("\n").into(),
+            }
         };
 
         let mut path_start_offset = 0;
@@ -338,11 +361,24 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
             _ => None,
         };
 
-        let highlighted_match = HighlightedMatchWithPaths {
-            prefix,
-            match_label: HighlightedMatch::join(match_labels.into_iter().flatten(), ", "),
-            paths: Vec::new(),
-            active: false,
+        let highlighted_match = if scratchpad {
+            HighlightedMatchWithPaths {
+                prefix: None,
+                match_label: HighlightedMatch {
+                    text: "Scratchpad".into(),
+                    highlight_positions: hit.positions.clone(),
+                    color: Color::Default,
+                },
+                paths: Vec::new(),
+                active: false,
+            }
+        } else {
+            HighlightedMatchWithPaths {
+                prefix,
+                match_label: HighlightedMatch::join(match_labels.into_iter().flatten(), ", "),
+                paths: Vec::new(),
+                active: false,
+            }
         };
 
         let icon = icon_for_remote_connection(match &workspace.location {

@@ -873,6 +873,45 @@ impl Item for Editor {
         self.buffer.read(cx).is_singleton()
     }
 
+    fn scratch_save_name(&self, cx: &App) -> Option<SharedString> {
+        let multi_buffer = self.buffer.read(cx);
+        if !multi_buffer.is_singleton() {
+            return None;
+        }
+        let buffer = multi_buffer.as_singleton()?;
+        let buffer = buffer.read(cx);
+        if buffer.file().is_some() {
+            return None;
+        }
+
+        let snapshot = buffer.snapshot();
+        let mut sample = String::new();
+        let mut newlines = 0u32;
+        for character in snapshot.text.chars_at(0usize) {
+            if character == '\n' {
+                newlines += 1;
+                if newlines >= 6 {
+                    break;
+                }
+            }
+            sample.push(character);
+            if sample.len() >= 2000 {
+                break;
+            }
+        }
+
+        let extension = match snapshot.language() {
+            None => "md",
+            Some(language) if language.name().as_ref() == "Plain Text" => "txt",
+            Some(language) => language
+                .path_suffixes()
+                .first()
+                .map(|suffix| suffix.as_ref())
+                .unwrap_or("txt"),
+        };
+        Some(workspace::scratchpad::file_name(&sample, extension).into())
+    }
+
     fn can_split(&self) -> bool {
         true
     }
@@ -1481,12 +1520,16 @@ impl SerializableItem for Editor {
         closing: bool,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
+        if workspace.is_scratchpad(cx) && self.buffer_serialization.is_some() {
+            self.buffer_serialization = Some(BufferSerialization::All);
+        }
         let buffer_serialization = self.buffer_serialization?;
         let project = self.project.clone()?;
 
         let serialize_dirty_buffers = match buffer_serialization {
             // Always serialize dirty buffers, including for worktree-less windows.
             // This enables hot-exit functionality for empty windows and single files.
+            // Scratchpad forces All so untitled edits survive even when the setting is off.
             BufferSerialization::All => true,
             BufferSerialization::NonDirtyBuffers => false,
         };

@@ -417,6 +417,10 @@ pub fn init(cx: &mut App) {
             },
         )
         .detach_and_log_err(cx);
+    })
+    .on_action(move |_: &workspace::OpenScratchpad, cx| {
+        let app_state = workspace::AppState::global(cx);
+        workspace::scratchpad::open(Vec::new(), app_state, cx).detach_and_log_err(cx);
     });
     _ = ui_input::ERASED_EDITOR_FACTORY.set(|window, cx| {
         cx.new(|cx| Editor::single_line(window, cx))
@@ -1886,7 +1890,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
-        Self::new(EditorMode::full(), buffer, project, window, cx)
+        let mut editor = Self::new(EditorMode::full(), buffer, project, window, cx);
+        editor.apply_scratchpad_serialization(cx);
+        editor
     }
 
     pub fn for_multibuffer(
@@ -1895,7 +1901,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(EditorMode::full(), buffer, project, window, cx)
+        let mut editor = Self::new(EditorMode::full(), buffer, project, window, cx);
+        editor.apply_scratchpad_serialization(cx);
+        editor
     }
 
     pub fn clone(&self, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1931,6 +1939,7 @@ impl Editor {
         if let Some(bookmarks_tab_state) = self.bookmarks_tab_state.clone() {
             clone.set_bookmarks_tab_state(bookmarks_tab_state, cx);
         }
+        clone.apply_scratchpad_serialization(cx);
         clone
     }
 
@@ -2994,6 +3003,30 @@ impl Editor {
         cx.notify();
     }
 
+    async fn prepare_new_buffer(
+        buffer: Entity<Buffer>,
+        scratchpad: bool,
+        languages: Arc<LanguageRegistry>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        if scratchpad {
+            let language = languages.language_for_name("Markdown").await.ok();
+            buffer.update(cx, |buffer, cx| {
+                if let Some(language) = language {
+                    buffer.set_language(Some(language), cx);
+                    buffer.set_content_language_detection_enabled(false);
+                } else {
+                    buffer.set_content_language_detection_enabled(true);
+                }
+            })?;
+        } else {
+            buffer.update(cx, |buffer, _| {
+                buffer.set_content_language_detection_enabled(true);
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn new_file(
         workspace: &mut Workspace,
         _: &workspace::NewFile,
@@ -3020,13 +3053,13 @@ impl Editor {
         cx: &mut Context<Workspace>,
     ) -> Task<Result<Entity<Editor>>> {
         let project = workspace.project().clone();
+        let scratchpad = workspace.is_scratchpad(cx);
+        let languages = project.read(cx).languages().clone();
         let create = project.update(cx, |project, cx| project.create_buffer(None, true, cx));
 
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
-            buffer.update(cx, |buffer, _| {
-                buffer.set_content_language_detection_enabled(true);
-            });
+            Self::prepare_new_buffer(buffer.clone(), scratchpad, languages, cx).await?;
             workspace.update_in(cx, |workspace, window, cx| {
                 let editor =
                     cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
@@ -3070,13 +3103,13 @@ impl Editor {
         cx: &mut Context<Workspace>,
     ) {
         let project = workspace.project().clone();
+        let scratchpad = workspace.is_scratchpad(cx);
+        let languages = project.read(cx).languages().clone();
         let create = project.update(cx, |project, cx| project.create_buffer(None, true, cx));
 
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
-            buffer.update(cx, |buffer, _| {
-                buffer.set_content_language_detection_enabled(true);
-            });
+            Self::prepare_new_buffer(buffer.clone(), scratchpad, languages, cx).await?;
             workspace.update_in(cx, move |workspace, window, cx| {
                 workspace.split_item(
                     direction,
@@ -3458,7 +3491,18 @@ impl Editor {
                     .session
                     .restore_unsaved_buffers,
             )
-        })
+        });
+        self.apply_scratchpad_serialization(cx);
+    }
+
+    fn apply_scratchpad_serialization(&mut self, cx: &App) {
+        if self.buffer_serialization.is_some()
+            && self.project.as_ref().is_some_and(|project| {
+                workspace::scratchpad::project_is_scratchpad(project.read(cx), cx)
+            })
+        {
+            self.buffer_serialization = Some(BufferSerialization::All);
+        }
     }
 
     fn should_serialize_buffer(&self) -> bool {
@@ -10422,6 +10466,7 @@ impl Editor {
         self.buffer_serialization = self
             .should_serialize_buffer()
             .then(|| BufferSerialization::new(restore_unsaved_buffers));
+        self.apply_scratchpad_serialization(cx);
 
         if self.mode.is_full() {
             if self.show_inline_diagnostics != show_inline_diagnostics {

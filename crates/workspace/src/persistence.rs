@@ -2181,6 +2181,10 @@ impl WorkspaceDb {
                 continue;
             }
 
+            if crate::scratchpad::paths_include_scratchpad(&paths) {
+                continue;
+            }
+
             if !Self::all_paths_exist_with_a_directory(paths.paths(), fs).await
                 && now - timestamp >= chrono::Duration::days(7)
             {

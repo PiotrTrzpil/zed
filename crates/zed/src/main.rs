@@ -905,13 +905,14 @@ fn main() {
         #[cfg(not(target_os = "windows"))]
         let wsl = None;
 
-        if !urls.is_empty() || !diff_paths.is_empty() {
+        if args.scratch || !urls.is_empty() || !diff_paths.is_empty() {
             open_listener.open(RawOpenRequest {
                 urls,
                 diff_paths,
                 wsl,
                 diff_all: diff_all_mode,
                 dev_container: args.dev_container,
+                scratch: args.scratch,
                 ..Default::default()
             })
         }
@@ -1267,6 +1268,40 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
         cx.spawn(async move |cx| {
             let paths: Vec<PathBuf> = request.open_paths.into_iter().map(PathBuf::from).collect();
             open_remote_project(connection_options, paths, app_state, base_open_options, cx).await
+        })
+        .detach_and_log_err(cx);
+        return;
+    }
+
+    if request.scratch {
+        let open_paths = request.open_paths;
+        let app_state = app_state.clone();
+        cx.spawn(async move |cx| {
+            let paths_with_position =
+                derive_paths_with_position(app_state.fs.as_ref(), open_paths).await;
+            let extra_paths = paths_with_position
+                .iter()
+                .map(|path| path.path.clone())
+                .collect();
+            let open_result = cx
+                .update(|cx| workspace::scratchpad::open(extra_paths, app_state, cx))
+                .await?;
+            let items_for_navigation = open_result
+                .opened_items
+                .iter()
+                .map(|item| {
+                    item.as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .cloned()
+                })
+                .collect::<Vec<_>>();
+            recent_projects::navigate_to_positions(
+                &open_result.window,
+                items_for_navigation,
+                &paths_with_position,
+                cx,
+            );
+            anyhow::Ok(())
         })
         .detach_and_log_err(cx);
         return;
@@ -1731,6 +1766,10 @@ struct Args {
     /// configuration is found in the project directory.
     #[arg(long)]
     dev_container: bool,
+
+    /// Open paths in the Scratchpad workspace.
+    #[arg(long)]
+    scratch: bool,
 
     /// Instructs zed to run as a dev server on this machine. (not implemented)
     #[arg(long)]

@@ -68,6 +68,9 @@ pub enum CliRequest {
         dev_container: bool,
         #[serde(default)]
         cwd: Option<PathBuf>,
+        /// Open these paths in the Scratchpad workspace.
+        #[serde(default)]
+        scratch: bool,
     },
     SetOpenBehavior {
         behavior: CliBehaviorSetting,

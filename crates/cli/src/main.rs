@@ -61,7 +61,11 @@ Examples:
     `zed path-to-your-project`
           Open your project in Zed
     `zed -n path-to-file `
-          Open file/folder in a new window",
+          Open file/folder in a new window
+    `zed --scratch`
+          Open the Scratchpad
+    `zed --scratch path-to-file`
+          Open a file in the Scratchpad",
     after_help = "To read from stdin, append '-', e.g. 'ps axf | zed -'"
 )]
 struct Args {
@@ -71,20 +75,23 @@ struct Args {
     #[arg(short, long)]
     wait: bool,
     /// Add files to the currently open workspace
-    #[arg(short, long, overrides_with_all = ["new", "reuse", "existing", "classic"])]
+    #[arg(short, long, overrides_with_all = ["new", "reuse", "existing", "classic", "scratch"])]
     add: bool,
     /// Create a new workspace
-    #[arg(short, long, overrides_with_all = ["add", "reuse", "existing", "classic"])]
+    #[arg(short, long, overrides_with_all = ["add", "reuse", "existing", "classic", "scratch"])]
     new: bool,
     /// Reuse an existing window, replacing its workspace
-    #[arg(short, long, overrides_with_all = ["add", "new", "existing", "classic"], hide = true)]
+    #[arg(short, long, overrides_with_all = ["add", "new", "existing", "classic", "scratch"], hide = true)]
     reuse: bool,
     /// Open in existing Zed window
-    #[arg(short = 'e', long = "existing", overrides_with_all = ["add", "new", "reuse", "classic"])]
+    #[arg(short = 'e', long = "existing", overrides_with_all = ["add", "new", "reuse", "classic", "scratch"])]
     existing: bool,
     /// Use the classic open behavior: new window for directories, reuse for files
-    #[arg(long, hide = true, overrides_with_all = ["add", "new", "reuse", "existing"])]
+    #[arg(long, hide = true, overrides_with_all = ["add", "new", "reuse", "existing", "scratch"])]
     classic: bool,
+    /// Open paths in the Scratchpad workspace.
+    #[arg(long, overrides_with_all = ["add", "new", "reuse", "existing", "classic"])]
+    scratch: bool,
     /// Sets a custom directory for all user data (e.g., database, extensions, logs).
     /// This overrides the default platform-specific data directory location:
     #[cfg_attr(target_os = "macos", doc = "`~/Library/Application Support/Zed`.")]
@@ -729,6 +736,7 @@ fn run() -> Result<()> {
                     user_data_dir: user_data_dir_for_thread,
                     dev_container: args.dev_container,
                     cwd: env::current_dir().ok(),
+                    scratch: args.scratch,
                 };
 
                 tx.send(open_request)?;
