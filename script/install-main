@@ -32,7 +32,7 @@ if ((clean_experimental)); then
         echo "--clean-experimental doesn't install, so it can't be combined with --clean or --clean-all" >&2
         exit 2
     fi
-    if pgrep -f "$PWD/target/(debug|release)/zed" >/dev/null; then
+    if pgrep -af "$PWD/target/(debug|release)/zed" >/dev/null; then
         echo "The experimental Zed is running; quit it first (cmd-q), then rerun." >&2
         exit 1
     fi
@@ -49,7 +49,7 @@ triple="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
 build_dir="target/$triple/release"
 settings="$HOME/.config/zed/settings.json"
 
-if pgrep -f "^$app/Contents/MacOS/zed" >/dev/null; then
+if pgrep -af "^$app/Contents/MacOS/zed" >/dev/null; then
     echo "Zed is running from $app; quit it first (cmd-q), then rerun." >&2
     exit 1
 fi
@@ -64,8 +64,15 @@ if [ "$(cargo -q bundle --help 2>&1 | head -n 1)" != "cargo-bundle v0.6.1-zed" ]
 fi
 
 # Release settings as Zed ships them (.cargo/bundle-config.toml), without the debug info
-# (.cargo/config.toml turns it off), so the build stays smaller.
-build_config=(--config .cargo/bundle-config.toml)
+# (.cargo/config.toml turns it off), so the build stays smaller. LTO is off and the zed crate
+# uses 16 codegen units instead of 1: otherwise every rebuild, however small the change,
+# ends in a long single-threaded compile of zed plus a whole-program LTO pass. The app gets
+# somewhat larger; the hot crates keep opt-level 3 either way. Later --config values win.
+build_config=(
+    --config .cargo/bundle-config.toml
+    --config 'profile.release.lto=false'
+    --config 'profile.release.package.zed.codegen-units=16'
+)
 export ZED_RELEASE_CHANNEL=stable
 
 echo "Building Zed (optimized; a fresh build takes a while)..."

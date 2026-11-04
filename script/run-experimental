@@ -38,4 +38,25 @@ if [[ ! -f "$config_dir/settings.json" ]]; then
 fi
 
 cd "$(dirname "$0")/.."
+cargo build -p zed ${profile[@]+"${profile[@]}"}
+
+# Cargo keeps an incremental cache per build variant of each crate (lib, tests, feature
+# sets) and never deletes old ones, so they grow to tens of GB. Drop variants unused for
+# 7 days, but keep each crate's newest one: crates cargo finds fresh aren't recompiled,
+# so their directory looks old while still being the one in use.
+prune_incremental() {
+    local cutoff=$(($(date +%s) - 7 * 86400))
+    local incremental dir name
+    shopt -s nullglob
+    for incremental in target/*/incremental; do
+        for dir in "$incremental"/*/; do
+            dir="${dir%/}"
+            name="$(basename "$dir")"
+            echo "${name%-*} $(stat -f %m "$dir") $dir"
+        done | sort -k1,1 -k2,2nr | awk -v cutoff="$cutoff" 'seen[$1]++ && $2 < cutoff { print $3 }'
+    done | xargs rm -rf
+    shopt -u nullglob
+}
+prune_incremental
+
 exec cargo run -p zed ${profile[@]+"${profile[@]}"} -- --user-data-dir "$data_dir" ${paths[@]+"${paths[@]}"}
