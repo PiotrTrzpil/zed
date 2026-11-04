@@ -853,7 +853,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
         &self,
         kind: terminal::agent::AgentKind,
         pid: u32,
-    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::sessions::Conversation>> {
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::Conversation>> {
         let extension = self.extension.clone();
         let agent_id = kind.id().to_owned();
         async move {
@@ -861,7 +861,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 .terminal_agent_conversation(agent_id, pid)
                 .await
                 .ok()??;
-            Some(terminal::agent::sessions::Conversation {
+            Some(terminal::agent::Conversation {
                 session_id: conversation
                     .session_id
                     .filter(|session_id| !session_id.trim().is_empty()),

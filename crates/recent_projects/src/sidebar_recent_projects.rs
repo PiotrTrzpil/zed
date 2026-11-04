@@ -242,10 +242,17 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
             workspace.update(cx, |workspace, cx| {
                 let app_state = workspace.app_state().clone();
                 cx.spawn_in(window, async move |_, cx| {
-                    cx.update(|app_cx| workspace::scratchpad::open(Vec::new(), app_state, app_cx))
-                        .await
+                    cx.update(|_, app_cx| {
+                        workspace::scratchpad::open(Vec::new(), app_state, app_cx)
+                    })?
+                    .await
                 })
-                .detach_and_prompt_err("Failed to open Scratchpad", window, cx, |_, _, _| None);
+                .detach_and_prompt_err(
+                    "Failed to open Scratchpad",
+                    window,
+                    cx,
+                    |_, _, _| None,
+                );
             });
             cx.emit(DismissEvent);
             return;
@@ -329,14 +336,14 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
             "Scratchpad".into()
         } else {
             match &workspace.location {
-            SerializedWorkspaceLocation::Remote(options) => {
-                let host = options.display_name();
-                if ordered_paths.len() == 1 {
-                    format!("{} ({})", ordered_paths[0], host).into()
-                } else {
-                    format!("{}\n({})", ordered_paths.join("\n"), host).into()
+                SerializedWorkspaceLocation::Remote(options) => {
+                    let host = options.display_name();
+                    if ordered_paths.len() == 1 {
+                        format!("{} ({})", ordered_paths[0], host).into()
+                    } else {
+                        format!("{}\n({})", ordered_paths.join("\n"), host).into()
+                    }
                 }
-            }
                 _ => ordered_paths.join("\n").into(),
             }
         };

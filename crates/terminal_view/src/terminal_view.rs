@@ -43,7 +43,7 @@ use terminal::{
     TerminalBounds, ToggleViMode,
     agent::{
         AgentIconOverlay, AgentIconOverlayKind, AgentIconOverlayPosition, AgentIconStyle,
-        AgentInfo, AgentKind, AgentPresence,
+        AgentInfo, AgentPresence,
     },
     terminal_settings::{CursorShape, TerminalSettings},
 };
@@ -135,18 +135,8 @@ pub struct BlockContext<'a, 'b> {
     pub dimensions: TerminalBounds,
 }
 
-fn agent_logo(kind: AgentKind) -> IconName {
-    match kind {
-        AgentKind::Claude => IconName::AiClaude,
-        AgentKind::Grok => IconName::AiXAi,
-        AgentKind::Codex => IconName::AiOpenAi,
-        AgentKind::Antigravity => IconName::AiAntigravity,
-        AgentKind::Custom(_) => IconName::Terminal,
-    }
-}
-
 fn agent_logo_icon(agent: &AgentInfo) -> Icon {
-    let fallback = agent_logo(agent.status.kind);
+    let fallback = IconName::Terminal;
     let custom_source = agent
         .icon_style
         .as_ref()
@@ -164,7 +154,7 @@ fn agent_status_label(agent: &AgentInfo) -> Option<String> {
         return Some(custom_label.to_string());
     }
     let status = agent.status;
-    let name = status.kind.short_label();
+    let name = status.kind.label();
     let presence = match status.presence {
         AgentPresence::Empty => None,
         AgentPresence::Idle => Some(format!("{name} is idle")),

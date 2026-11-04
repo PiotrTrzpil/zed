@@ -1,15 +1,8 @@
-//! Coding agents (Claude Code, Grok, Codex, Antigravity) running in a terminal: which
-//! one is in the foreground, whether it is working or waiting on the user, and the
-//! title of its conversation.
+//! Coding agents running in a terminal: which one is in the foreground, whether it is
+//! working or waiting on the user, and the title of its conversation.
 //!
-//! The status comes from the screen, the way a person reads it: each agent draws a
-//! composer with a spinner above it while it works.
-
-mod antigravity;
-mod claude;
-mod codex;
-mod grok;
-pub mod sessions;
+//! Zed knows no agent itself. Extensions declare agents under `[terminal_agents]` in their
+//! manifest and read each one's status off the screen and its conversation from its files.
 
 use std::{
     path::{Path, PathBuf},
@@ -49,86 +42,35 @@ fn intern_str(value: &str) -> &'static str {
     leaked
 }
 
+/// A coding agent, by the id an extension declared it under (`[terminal_agents.<id>]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AgentKind {
-    Claude,
-    Grok,
-    Codex,
-    Antigravity,
-    Custom(&'static str),
-}
+pub struct AgentKind(&'static str);
 
 impl AgentKind {
     pub fn from_id(id: &str) -> Self {
-        match id.trim().to_lowercase().as_str() {
-            "claude" => Self::Claude,
-            "grok" => Self::Grok,
-            "codex" => Self::Codex,
-            "antigravity" | "agy" => Self::Antigravity,
-            other => Self::Custom(intern_str(other)),
-        }
+        Self(intern_str(&id.trim().to_lowercase()))
     }
 
     pub fn id(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Grok => "grok",
-            Self::Codex => "codex",
-            Self::Antigravity => "antigravity",
-            Self::Custom(id) => id,
-        }
+        self.0
     }
 
-    /// The agent a process name or `argv[0]` names. Shells and other tools are `None`.
+    /// The agent a process name or `argv[0]` names, by the command prefixes extensions
+    /// declared. Shells and other tools are `None`.
     ///
     /// The native Claude Code install runs a binary named after its version
-    /// (`2.1.283`), so callers pass `argv[0]` too. macOS truncates process names to
-    /// 15 characters (`grok-1.0.5-maco`), which a prefix match still catches.
+    /// (`2.1.283`), so callers pass `argv[0]` too.
     pub fn from_command(command: &str) -> Option<Self> {
         let base = normalize_command_base(command);
         if base.is_empty() {
             return None;
         }
-        if let Some(kind) = TerminalAgentRegistry::detect_from_manifests(&base) {
-            return Some(kind);
-        }
-        if base.starts_with("grok") {
-            Some(Self::Grok)
-        } else if base.starts_with("claude") {
-            Some(Self::Claude)
-        } else if base.starts_with("codex") {
-            Some(Self::Codex)
-        } else if base == "agy" || base.starts_with("agy-") || base.starts_with("antigravity") {
-            Some(Self::Antigravity)
-        } else {
-            None
-        }
+        TerminalAgentRegistry::detect_from_manifests(&base)
     }
 
+    /// The name the extension gave the agent, or its id.
     pub fn label(self) -> &'static str {
-        if let Some(label) = TerminalAgentRegistry::agent_label(self) {
-            return label;
-        }
-        match self {
-            Self::Claude => "Claude Code",
-            Self::Grok => "Grok",
-            Self::Codex => "Codex",
-            Self::Antigravity => "Antigravity",
-            Self::Custom(id) => id,
-        }
-    }
-
-    pub fn short_label(self) -> &'static str {
-        if let Some(label) = TerminalAgentRegistry::agent_label(self) {
-            return label;
-        }
-        match self {
-            Self::Claude => "Claude",
-            Self::Grok => "Grok",
-            Self::Codex => "Codex",
-            Self::Antigravity => "Antigravity",
-            Self::Custom(id) => id,
-        }
+        TerminalAgentRegistry::agent_label(self).unwrap_or(self.0)
     }
 }
 
@@ -162,12 +104,12 @@ pub struct AgentStatus {
     pub presence: AgentPresence,
     /// Background shells and subagents still running.
     pub background: u32,
-    /// Grok loops still running.
+    /// Agent loops still running.
     pub loops: u32,
 }
 
 impl AgentStatus {
-    fn new(kind: AgentKind, presence: AgentPresence) -> Self {
+    pub(crate) fn new(kind: AgentKind, presence: AgentPresence) -> Self {
         Self {
             kind,
             presence,
@@ -177,18 +119,22 @@ impl AgentStatus {
     }
 }
 
-/// The agent's status as drawn on `lines`, the rows of the screen from top to bottom.
-/// An agent in the foreground whose chrome is not on screen (still starting, or
-/// between redraws) reads as empty.
-pub fn inspect(kind: AgentKind, lines: &[String]) -> AgentStatus {
-    let detected = match kind {
-        AgentKind::Claude => claude::detect(lines),
-        AgentKind::Grok => grok::detect(lines),
-        AgentKind::Codex => codex::detect(lines),
-        AgentKind::Antigravity => antigravity::detect(lines),
-        AgentKind::Custom(_) => None,
-    };
-    detected.unwrap_or_else(|| AgentStatus::new(kind, AgentPresence::Empty))
+/// Which conversation an agent is in, its title and what it is doing, as an extension
+/// read it from the agent's files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversation {
+    pub session_id: Option<String>,
+    pub title: Option<String>,
+    /// A summary of the agent's last turn.
+    pub description: Option<String>,
+    /// The last prompt sent to the agent.
+    pub last_input: Option<String>,
+    /// Badge names pinned for this conversation by an extension.
+    pub badges: Vec<String>,
+    /// Whether the agent marked its current task as done.
+    pub done: Option<bool>,
+    /// Optional file path or URL associated with the finished task.
+    pub link: Option<String>,
 }
 
 /// How an icon is sourced: either a built-in Zed icon name or an external SVG path on disk.
@@ -323,7 +269,7 @@ pub trait TerminalAgentExtensionProvider: Send + Sync + 'static {
         &self,
         kind: AgentKind,
         pid: u32,
-    ) -> BoxFuture<'static, Option<sessions::Conversation>>;
+    ) -> BoxFuture<'static, Option<Conversation>>;
 
     fn style_agent_icon(
         &self,
@@ -456,7 +402,7 @@ impl TerminalAgentRegistry {
         None
     }
 
-    pub async fn agent_conversation(kind: AgentKind, pid: u32) -> Option<sessions::Conversation> {
+    pub async fn agent_conversation(kind: AgentKind, pid: u32) -> Option<Conversation> {
         for provider in Self::providers() {
             if let Some(conversation) = provider.agent_conversation(kind, pid).await {
                 return Some(conversation);
@@ -509,16 +455,15 @@ impl TerminalAgentRegistry {
         resolved
     }
 
-    /// Comma-separated command prefixes of built-in and extension-registered terminal agents.
+    /// Comma-separated command prefixes of extension-registered terminal agents.
     pub fn command_prefixes() -> String {
-        let mut prefixes = vec![
-            "claude".to_owned(),
-            "grok".to_owned(),
-            "codex".to_owned(),
-            "agy".to_owned(),
-            "antigravity".to_owned(),
-        ];
-        for descriptor in REGISTRY.read().manifests.values().flatten() {
+        let mut prefixes: Vec<String> = Vec::new();
+        let state = TERMINAL_AGENT_REGISTRY.read();
+        for descriptor in state
+            .extensions
+            .iter()
+            .flat_map(|extension| &extension.descriptors)
+        {
             for command in &descriptor.commands {
                 if !prefixes.contains(command) {
                     prefixes.push(command.clone());
@@ -597,9 +542,9 @@ pub struct AgentInfo {
     pub status_label: Option<SharedString>,
     /// The conversation's title, once the agent has given it one.
     pub title: Option<String>,
-    /// Grok's summary of its last turn.
+    /// A summary of the agent's last turn.
     pub description: Option<String>,
-    /// The last prompt sent to the agent, from its transcript (Claude).
+    /// The last prompt sent to the agent.
     pub last_input: Option<String>,
     pub badges: AgentBadges,
     /// Optional icon registered for this agent in an extension manifest.
@@ -627,7 +572,6 @@ pub(crate) struct AgentTracker {
     pub(crate) conversation_done: Option<bool>,
     pub(crate) conversation_link: Option<String>,
     pub(crate) scan_task: Option<gpui::Task<()>>,
-    pub(crate) title_reader: std::sync::Arc<parking_lot::Mutex<sessions::TitleReader>>,
     pub(crate) title_task: Option<gpui::Task<()>>,
     pub(crate) title_read_at: Option<Instant>,
     /// Where this terminal's agent writes its badges; `None` for remote terminals.
@@ -776,31 +720,95 @@ mod tests {
     use super::*;
 
     fn status(presence: AgentPresence) -> Option<AgentStatus> {
-        Some(AgentStatus::new(AgentKind::Claude, presence))
+        Some(AgentStatus::new(AgentKind::from_id("claude"), presence))
+    }
+
+    struct NoHooks(Arc<str>);
+
+    impl TerminalAgentExtensionProvider for NoHooks {
+        fn extension_id(&self) -> &Arc<str> {
+            &self.0
+        }
+
+        fn detect_agent(&self, _: String, _: Vec<String>) -> BoxFuture<'static, Option<AgentKind>> {
+            Box::pin(async { None })
+        }
+
+        fn inspect_agent(
+            &self,
+            _: AgentKind,
+            _: Vec<String>,
+        ) -> BoxFuture<'static, Option<TerminalAgentInspection>> {
+            Box::pin(async { None })
+        }
+
+        fn agent_conversation(&self, _: AgentKind, _: u32) -> BoxFuture<'static, Option<Conversation>> {
+            Box::pin(async { None })
+        }
+
+        fn style_agent_icon(
+            &self,
+            _: AgentKind,
+            _: AgentStatus,
+            _: Option<String>,
+            _: Vec<String>,
+            _: bool,
+        ) -> BoxFuture<'static, Option<AgentIconStyle>> {
+            Box::pin(async { None })
+        }
+
+        fn badge_style(&self, _: String) -> BoxFuture<'static, Option<AgentBadgeStyle>> {
+            Box::pin(async { None })
+        }
     }
 
     #[test]
-    fn agent_kind_from_command() {
-        assert_eq!(AgentKind::from_command("claude"), Some(AgentKind::Claude));
+    fn agent_kind_from_command_uses_extension_commands() {
+        let extension_id: Arc<str> = "agent-kind-test".into();
+        TerminalAgentRegistry::register_extension(
+            extension_id.clone(),
+            Arc::new(NoHooks(extension_id.clone())),
+            vec![
+                TerminalAgentDescriptor::new(
+                    "Test-Claude",
+                    Some(" Test Claude ".to_owned()),
+                    vec!["test-claude".to_owned()],
+                    None,
+                ),
+                TerminalAgentDescriptor::new(
+                    "test-agy",
+                    None,
+                    vec!["test-agy".to_owned(), "test-antigravity".to_owned()],
+                    None,
+                ),
+            ],
+        );
+        let claude = AgentKind::from_id("test-claude");
+        assert_eq!(AgentKind::from_command("test-claude"), Some(claude));
         assert_eq!(
-            AgentKind::from_command("/Users/me/.local/bin/claude"),
-            Some(AgentKind::Claude)
+            AgentKind::from_command("/Users/me/.local/bin/test-claude"),
+            Some(claude)
         );
         assert_eq!(
-            AgentKind::from_command("grok-1.0.5-maco"),
-            Some(AgentKind::Grok)
-        );
-        assert_eq!(AgentKind::from_command("codex.exe"), Some(AgentKind::Codex));
-        assert_eq!(
-            AgentKind::from_command("agy"),
-            Some(AgentKind::Antigravity)
+            AgentKind::from_command("test-claude-1.0.5"),
+            Some(claude),
+            "macOS truncates process names, so commands match as prefixes"
         );
         assert_eq!(
-            AgentKind::from_command("antigravity"),
-            Some(AgentKind::Antigravity)
+            AgentKind::from_command("test-antigravity.exe"),
+            Some(AgentKind::from_id("test-agy"))
         );
+        assert_eq!(claude.label(), "Test Claude");
+        assert_eq!(AgentKind::from_id("test-agy").label(), "test-agy");
         assert_eq!(AgentKind::from_command("-zsh"), None);
-        assert_eq!(AgentKind::from_command("2.1.283"), None);
+        assert!(
+            TerminalAgentRegistry::command_prefixes()
+                .split(',')
+                .any(|prefix| prefix == "test-antigravity")
+        );
+
+        TerminalAgentRegistry::unregister_extension(&extension_id);
+        assert_eq!(AgentKind::from_command("test-claude"), None);
     }
 
     #[test]
@@ -822,7 +830,7 @@ mod tests {
         );
         assert_eq!(
             hold.note(status(AgentPresence::Idle), start + IDLE_HOLD),
-            HoldOutcome::Commit(AgentStatus::new(AgentKind::Claude, AgentPresence::Idle))
+            HoldOutcome::Commit(AgentStatus::new(AgentKind::from_id("claude"), AgentPresence::Idle))
         );
     }
 

@@ -3250,12 +3250,7 @@ impl Terminal {
 
     fn scan_agent(&mut self, cx: &mut Context<Self>) {
         if !agent::TerminalAgentRegistry::has_extensions() {
-            let foreground = self.foreground_agent();
-            let status = foreground.map(|(kind, _)| {
-                let lines = screen_rows_text(&self.term.lock_unfair());
-                agent::inspect(kind, &lines)
-            });
-            self.apply_agent_scan(foreground, status, None, cx);
+            self.apply_agent_scan(None, None, None, cx);
             return;
         }
 
@@ -3295,7 +3290,11 @@ impl Terminal {
                     {
                         (Some(inspection.status), inspection.status_label)
                     } else {
-                        (Some(agent::inspect(kind, &lines)), None)
+                        // No extension reads this agent's screen: it shows as started.
+                        (
+                            Some(agent::AgentStatus::new(kind, agent::AgentPresence::Empty)),
+                            None,
+                        )
                     }
                 }
                 None => (None, None),
@@ -3389,18 +3388,10 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         self.agent.title_read_at = Some(now);
-        let reader = self.agent.title_reader.clone();
-        let has_extensions = agent::TerminalAgentRegistry::has_extensions();
         self.agent.title_task = Some(cx.spawn(async move |this, cx| {
-            let extension_conversation = if has_extensions {
-                agent::TerminalAgentRegistry::agent_conversation(kind, pid).await
-            } else {
-                None
-            };
-            let conversation = match extension_conversation {
-                Some(conversation) => conversation,
-                None => cx.background_spawn(async move { reader.lock().read(kind, pid) }).await,
-            };
+            let conversation = agent::TerminalAgentRegistry::agent_conversation(kind, pid)
+                .await
+                .unwrap_or_default();
             this.update(cx, |this, cx| {
                 let changed = this.agent.title != conversation.title
                     || this.agent.description != conversation.description

@@ -335,6 +335,11 @@ pub struct TerminalAgentManifestEntry {
     /// or a built-in icon name.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Directories the extension may read, e.g. "~/.claude" for the agent's session files.
+    /// A leading `~` is the user's home directory. Each one that exists is mounted read-only
+    /// at its own absolute path, and the extension sees the home directory as `$HOME`.
+    #[serde(default)]
+    pub read_dirs: Vec<String>,
 }
 
 impl ExtensionManifest {

@@ -578,7 +578,7 @@ impl extension::Extension for WasmExtension {
         agent_id: String,
         pid: u32,
     ) -> Result<Option<TerminalAgentConversation>> {
-        self.call(|extension, store| {
+        self.call(move |extension, store| {
             async move {
                 let conversation = extension
                     .call_terminal_agent_conversation(store, &agent_id, pid)
@@ -839,6 +839,39 @@ impl WasmHost {
 
         ctx.preopened_dir(&path, ".", permissions)?;
         ctx.preopened_dir(&path, &path, permissions)?;
+
+        let read_dirs: Vec<&String> = manifest
+            .terminal_agents
+            .values()
+            .flat_map(|agent| &agent.read_dirs)
+            .collect();
+        if !read_dirs.is_empty() {
+            let home_dir = paths::home_dir();
+            ctx.env("HOME", home_dir.to_string_lossy());
+            for read_dir in read_dirs {
+                let read_dir = read_dir.trim();
+                let host_path = match read_dir.strip_prefix('~') {
+                    Some(rest) => home_dir.join(rest.trim_start_matches('/')),
+                    None => PathBuf::from(read_dir),
+                };
+                if !host_path.is_absolute() {
+                    log::warn!(
+                        "extension {}: ignoring read_dirs entry {read_dir:?}, it is not an absolute or ~ path",
+                        manifest.id
+                    );
+                    continue;
+                }
+                if !self.fs.is_dir(&host_path).await {
+                    continue;
+                }
+                let guest_path = SanitizedPath::new(&host_path).to_string();
+                ctx.preopened_dir(&host_path, &guest_path, wasmtime_wasi::FsPerms::ReadOnly)
+                    .map_err(anyhow::Error::from)
+                    .with_context(|| {
+                        format!("mounting {host_path:?} for extension {}", manifest.id)
+                    })?;
+            }
+        }
 
         Ok(ctx.build())
     }
