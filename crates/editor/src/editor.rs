@@ -3008,7 +3008,7 @@ impl Editor {
         scratchpad: bool,
         languages: Arc<LanguageRegistry>,
         cx: &mut AsyncWindowContext,
-    ) -> Result<()> {
+    ) {
         if scratchpad {
             let language = languages.language_for_name("Markdown").await.ok();
             buffer.update(cx, |buffer, cx| {
@@ -3018,13 +3018,12 @@ impl Editor {
                 } else {
                     buffer.set_content_language_detection_enabled(true);
                 }
-            })?;
+            });
         } else {
             buffer.update(cx, |buffer, _| {
                 buffer.set_content_language_detection_enabled(true);
-            })?;
+            });
         }
-        Ok(())
     }
 
     pub fn new_file(
@@ -3059,7 +3058,7 @@ impl Editor {
 
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
-            Self::prepare_new_buffer(buffer.clone(), scratchpad, languages, cx).await?;
+            Self::prepare_new_buffer(buffer.clone(), scratchpad, languages, cx).await;
             workspace.update_in(cx, |workspace, window, cx| {
                 let editor =
                     cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
@@ -3109,7 +3108,7 @@ impl Editor {
 
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
-            Self::prepare_new_buffer(buffer.clone(), scratchpad, languages, cx).await?;
+            Self::prepare_new_buffer(buffer.clone(), scratchpad, languages, cx).await;
             workspace.update_in(cx, move |workspace, window, cx| {
                 workspace.split_item(
                     direction,

@@ -23,18 +23,32 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 [env]
 MACOSX_DEPLOYMENT_TARGET = "12.0"
 
-# Dev builds tuned for using the app day to day, overriding the dev profile in Cargo.toml.
-# Less debug info keeps target/ small: file and line numbers for Zed's own crates, so
-# backtraces still point at the source, and none for third-party ones. Optimizing keeps
-# scrolling and highlighting smooth: third-party crates (grammars included) fully, as they
-# rarely rebuild, and Zed's own lightly, so edits still rebuild incrementally.
+# Builds tuned for using the app day to day, overriding the profiles in Cargo.toml.
+# No debug info anywhere keeps target/ small; `strip = "debuginfo"` also drops the debug
+# info the prebuilt standard library carries. Symbol names stay, so panic backtraces still
+# name functions, just without file and line numbers. Build with `--profile dbg` to debug.
+# Optimizing keeps scrolling and highlighting smooth: third-party crates (grammars
+# included) fully, as they rarely rebuild, and Zed's own lightly, so edits still rebuild
+# incrementally.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
+strip = "debuginfo"
 opt-level = 1
 
 [profile.dev.package."*"]
-debug = false
 opt-level = 3
 
 [profile.dev.build-override]
 debug = false
+
+[profile.release]
+debug = false
+strip = "debuginfo"
+
+[profile.release-fast]
+debug = false
+strip = "debuginfo"
+
+# `dbg` inherits dev, strip included; keep its full debug info.
+[profile.dbg]
+strip = "none"

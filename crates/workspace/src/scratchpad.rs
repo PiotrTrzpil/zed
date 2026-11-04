@@ -56,14 +56,11 @@ pub fn project_is_scratchpad(project: &Project, cx: &App) -> bool {
 }
 
 fn canonical_directory() -> Option<PathBuf> {
-    canonical_directory_slot()
-        .get()
-        .cloned()
-        .or_else(|| {
-            let canonical = std::fs::canonicalize(directory()).ok()?;
-            let _ = canonical_directory_slot().set(canonical.clone());
-            Some(canonical)
-        })
+    canonical_directory_slot().get().cloned().or_else(|| {
+        let canonical = std::fs::canonicalize(directory()).ok()?;
+        let _ = canonical_directory_slot().set(canonical.clone());
+        Some(canonical)
+    })
 }
 
 /// Build `meeting-notes.md` from the first non-empty line, or a timestamped name.
@@ -193,15 +190,7 @@ pub fn open(
 
         let result = cx
             .update(|cx| {
-                Workspace::new_local(
-                    roots,
-                    app_state,
-                    None,
-                    None,
-                    None,
-                    OpenMode::NewWindow,
-                    cx,
-                )
+                Workspace::new_local(roots, app_state, None, None, None, OpenMode::NewWindow, cx)
             })
             .await?;
 
@@ -277,16 +266,15 @@ async fn remember_workspace_id(
     workspace: &Entity<Workspace>,
     cx: &mut AsyncApp,
 ) {
-    let Some(workspace_id) = workspace
-        .read_with(cx, |workspace, _| workspace.database_id())
-        .ok()
-        .flatten()
-    else {
+    let Some(workspace_id) = workspace.read_with(cx, |workspace, _| workspace.database_id()) else {
         return;
     };
-    kvp.write_kvp(WORKSPACE_ID_KEY.to_string(), i64::from(workspace_id).to_string())
-        .await
-        .log_err();
+    kvp.write_kvp(
+        WORKSPACE_ID_KEY.to_string(),
+        i64::from(workspace_id).to_string(),
+    )
+    .await
+    .log_err();
 }
 
 fn find_open_scratchpad(

@@ -3377,10 +3377,10 @@ impl Workspace {
         else {
             return Task::ready(Ok(()));
         };
-            // If the item was no longer present, then load it again from its previous path, first try the local path
-            let open_by_project_path = self.load_path(project_path.clone(), window, cx);
+        // If the item was no longer present, then load it again from its previous path, first try the local path
+        let open_by_project_path = self.load_path(project_path.clone(), window, cx);
 
-            cx.spawn_in(window, async move  |workspace, cx| {
+        cx.spawn_in(window, async move  |workspace, cx| {
                 let open_by_project_path = open_by_project_path.await;
                 let mut navigated = false;
                 match open_by_project_path
@@ -7804,11 +7804,11 @@ impl Workspace {
             {
                 task.detach_and_log_err(cx);
             }
-            self.retain_closed_scratch_item(item);
+            self.retain_closed_scratch_item(item.as_ref());
             return;
         }
 
-        self.detach_external_scratch_file(item, cx);
+        self.detach_external_scratch_file(item.as_ref(), cx);
     }
 
     fn retain_closed_scratch_item(&mut self, item: &dyn ItemHandle) {
@@ -7828,13 +7828,15 @@ impl Workspace {
             return;
         };
         let worktree_id = project_path.worktree_id;
-        let should_remove = self.project.read(cx).worktree_for_id(worktree_id, cx).is_some_and(
-            |worktree| {
+        let should_remove = self
+            .project
+            .read(cx)
+            .worktree_for_id(worktree_id, cx)
+            .is_some_and(|worktree| {
                 let worktree = worktree.read(cx);
                 worktree.is_single_file()
                     && !scratchpad::is_inside_scratchpad(worktree.abs_path().as_ref())
-            },
-        );
+            });
         if !should_remove {
             return;
         }

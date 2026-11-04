@@ -63,13 +63,9 @@ if [ "$(cargo -q bundle --help 2>&1 | head -n 1)" != "cargo-bundle v0.6.1-zed" ]
     cargo install cargo-bundle --git https://github.com/zed-industries/cargo-bundle.git --branch zed-deploy
 fi
 
-# Release settings as Zed ships them (.cargo/bundle-config.toml), with debug info cut to
-# file and line numbers for Zed's own crates, so the build stays smaller.
-build_config=(
-    --config .cargo/bundle-config.toml
-    --config 'profile.release.debug="line-tables-only"'
-    --config 'profile.release.package."*".debug=false'
-)
+# Release settings as Zed ships them (.cargo/bundle-config.toml), without the debug info
+# (.cargo/config.toml turns it off), so the build stays smaller.
+build_config=(--config .cargo/bundle-config.toml)
 export ZED_RELEASE_CHANNEL=stable
 
 echo "Building Zed (optimized; a fresh build takes a while)..."

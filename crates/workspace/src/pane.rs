@@ -15,7 +15,6 @@ use crate::{
     workspace_settings::{AutosaveSetting, FocusFollowsMouse, TabBarSettings, WorkspaceSettings},
 };
 use anyhow::Result;
-use fs::Fs;
 use collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use futures::{StreamExt, stream::FuturesUnordered};
 use git::{CopyFilePermalink, OpenFilePermalink};
@@ -593,7 +592,7 @@ async fn scratchpad_instant_save_path(
         }
         let file_name = item.scratch_save_name(cx)?;
         Some((file_name, workspace.app_state().fs.clone()))
-    })?;
+    });
     let Some((file_name, fs)) = prepared else {
         return Ok(None);
     };
