@@ -340,6 +340,21 @@ pub struct TerminalAgentManifestEntry {
     /// at its own absolute path, and the extension sees the home directory as `$HOME`.
     #[serde(default)]
     pub read_dirs: Vec<String>,
+    /// Ways to start the agent, offered in the terminal panel's "New…" menu.
+    #[serde(default)]
+    pub launch: Vec<TerminalAgentLaunch>,
+}
+
+/// A command that starts a terminal agent, offered in the terminal panel's "New…" menu.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TerminalAgentLaunch {
+    /// The menu entry, e.g. "Claude Code (skip permissions)".
+    pub name: String,
+    /// What to type into the new terminal's shell, e.g. "claude --dangerously-skip-permissions".
+    pub command: String,
+    /// The menu entry's icon, as in `icon` of the agent; the agent's icon when unset.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 impl ExtensionManifest {

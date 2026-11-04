@@ -31,12 +31,31 @@ interface terminal-agent {
         description: option<string>,
         /// The last prompt sent to the agent.
         last-input: option<string>,
-        /// Badge names pinned for this conversation (e.g., "refactor", "tests").
+        /// Badge names pinned for this conversation. The extension defines the names and
+        /// styles them in `style-terminal-agent-icon`.
         badges: list<string>,
         /// Whether the agent marked its current task as done.
         done: option<bool>,
         /// Optional file path or URL associated with the finished task.
         link: option<string>,
+        /// Extra facts about the conversation, such as token usage or running subagents,
+        /// shown in the tab's hover peek in this order.
+        details: list<terminal-agent-detail-section>,
+    }
+
+    /// A titled group of facts in the tab's hover peek.
+    record terminal-agent-detail-section {
+        /// Heading of the group (e.g., "Usage"); empty for none.
+        title: string,
+        rows: list<terminal-agent-detail>,
+    }
+
+    /// One fact in the tab's hover peek, such as "Context" and "84k of 200k".
+    record terminal-agent-detail {
+        label: string,
+        value: string,
+        /// Draws a meter filled to this percentage (0 to 100) under the row.
+        percent: option<u8>,
     }
 
     /// Visual style for a badge pinned on a terminal tab.

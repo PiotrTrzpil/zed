@@ -6271,6 +6271,7 @@ mod tests {
                 "outline_panel",
                 "pane",
                 "picker",
+                "preview",
                 "project_panel",
                 "project_search",
                 "project_symbols",

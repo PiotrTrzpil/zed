@@ -25,6 +25,7 @@ mod document_symbols;
 mod editor_settings;
 mod element;
 mod emmet_ext;
+pub mod file_preview;
 mod fold;
 mod folding_ranges;
 mod git;

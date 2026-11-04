@@ -9,8 +9,8 @@ use extension::{
     CodeLabel, Command, Completion, ContextServerConfiguration, DebugAdapterBinary,
     DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy, KeyValueStoreDelegate,
     ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, Symbol,
-    TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentStatus, TerminalBadgeStyle,
-    TerminalIconStyle, WorktreeDelegate,
+    TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentStatus, TerminalIconStyle,
+    WorktreeDelegate,
 };
 use fs::Fs;
 use futures::future::LocalBoxFuture;
@@ -590,6 +590,19 @@ impl extension::Extension for WasmExtension {
         .await?
     }
 
+    async fn terminal_agent_handoff(&self, agent_id: String, pid: u32) -> Result<Option<String>> {
+        self.call(move |extension, store| {
+            async move {
+                let handoff = extension
+                    .call_terminal_agent_handoff(store, &agent_id, pid)
+                    .await?;
+                anyhow::Ok(handoff)
+            }
+            .boxed()
+        })
+        .await?
+    }
+
     async fn style_terminal_agent_icon(
         &self,
         context: TerminalAgentIconContext,
@@ -598,19 +611,6 @@ impl extension::Extension for WasmExtension {
             async move {
                 let style = extension
                     .call_style_terminal_agent_icon(store, &context.into())
-                    .await?;
-                anyhow::Ok(style.map(Into::into))
-            }
-            .boxed()
-        })
-        .await?
-    }
-
-    async fn terminal_badge_style(&self, badge_name: String) -> Result<Option<TerminalBadgeStyle>> {
-        self.call(|extension, store| {
-            async move {
-                let style = extension
-                    .call_terminal_badge_style(store, &badge_name)
                     .await?;
                 anyhow::Ok(style.map(Into::into))
             }

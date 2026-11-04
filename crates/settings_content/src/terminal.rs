@@ -212,8 +212,9 @@ pub struct TerminalSettingsContent {
     pub toolbar: Option<TerminalToolbarContent>,
     /// Tab bar related settings
     pub tab_bar: Option<TerminalTabBarContent>,
-    /// Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex, Antigravity)
-    /// finishes a turn in a terminal you are not looking at.
+    /// Whether to ring the system bell when a coding agent that an extension detects
+    /// finishes a turn in the terminal you used last while you are looking elsewhere. Agents in
+    /// other terminals stay quiet.
     ///
     /// Default: false
     pub agent_ready_bell: Option<bool>,
@@ -223,8 +224,11 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: false
     pub header: Option<bool>,
-    /// Commands offered under the terminal panel's "New…" button. Each opens a new
-    /// terminal and runs its command in the shell, which stays when the command exits.
+    /// Commands offered under the terminal panel's "New…" button, after the coding agents
+    /// that extensions offer there. Each opens a new terminal and runs its command in the
+    /// shell, which stays when the command exits.
+    ///
+    /// Default: []
     pub templates: Option<Vec<TerminalTemplate>>,
     /// Scrollbar-related settings
     pub scrollbar: Option<ScrollbarSettingsContent>,

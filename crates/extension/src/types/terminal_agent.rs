@@ -39,6 +39,25 @@ pub struct TerminalAgentConversation {
     pub done: Option<bool>,
     /// Optional file path or URL associated with the finished task.
     pub link: Option<String>,
+    /// Extra facts about the conversation, shown in the tab's hover peek in this order.
+    pub details: Vec<TerminalAgentDetailSection>,
+}
+
+/// A titled group of facts in a terminal tab's hover peek.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalAgentDetailSection {
+    /// Heading of the group; empty for none.
+    pub title: String,
+    pub rows: Vec<TerminalAgentDetail>,
+}
+
+/// One fact in a terminal tab's hover peek.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalAgentDetail {
+    pub label: String,
+    pub value: String,
+    /// A meter filled to this percentage (0 to 100).
+    pub percent: Option<u8>,
 }
 
 /// Visual style for a badge pinned on a terminal tab.

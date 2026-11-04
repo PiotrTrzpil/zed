@@ -213,14 +213,14 @@ pub trait Extension: Send + Sync + 'static {
         Ok(None)
     }
 
+    async fn terminal_agent_handoff(&self, _agent_id: String, _pid: u32) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     async fn style_terminal_agent_icon(
         &self,
         _context: TerminalAgentIconContext,
     ) -> Result<Option<TerminalIconStyle>> {
-        Ok(None)
-    }
-
-    async fn terminal_badge_style(&self, _badge_name: String) -> Result<Option<TerminalBadgeStyle>> {
         Ok(None)
     }
 }

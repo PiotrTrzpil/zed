@@ -38,9 +38,10 @@ pub use wit::{
         SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, SlashCommandOutputSection,
     },
     zed::extension::terminal_agent::{
-        TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentPresence,
-        TerminalAgentStatus, TerminalBadgeStyle, TerminalIconOverlay, TerminalIconOverlayKind,
-        TerminalIconOverlayPosition, TerminalIconStyle,
+        TerminalAgentConversation, TerminalAgentDetail, TerminalAgentDetailSection,
+        TerminalAgentIconContext, TerminalAgentPresence, TerminalAgentStatus, TerminalBadgeStyle,
+        TerminalIconOverlay, TerminalIconOverlayKind, TerminalIconOverlayPosition,
+        TerminalIconStyle,
     },
 };
 
@@ -310,16 +311,16 @@ pub trait Extension: Send + Sync {
         None
     }
 
+    /// Writes a prompt that starts a new agent session carrying on from this one.
+    fn terminal_agent_handoff(&mut self, _agent_id: String, _pid: u32) -> Option<String> {
+        None
+    }
+
     /// Customizes the terminal tab icon, status overlays, and badges for a running agent.
     fn style_terminal_agent_icon(
         &mut self,
         _context: TerminalAgentIconContext,
     ) -> Option<TerminalIconStyle> {
-        None
-    }
-
-    /// Returns the visual style for a named terminal badge.
-    fn terminal_badge_style(&mut self, _badge_name: String) -> Option<TerminalBadgeStyle> {
         None
     }
 }
@@ -616,14 +617,12 @@ impl wit::Guest for Component {
         extension().terminal_agent_conversation(agent_id, pid)
     }
 
-    fn style_terminal_agent_icon(
-        context: TerminalAgentIconContext,
-    ) -> Option<TerminalIconStyle> {
-        extension().style_terminal_agent_icon(context)
+    fn terminal_agent_handoff(agent_id: String, pid: u32) -> Option<String> {
+        extension().terminal_agent_handoff(agent_id, pid)
     }
 
-    fn terminal_badge_style(badge_name: String) -> Option<TerminalBadgeStyle> {
-        extension().terminal_badge_style(badge_name)
+    fn style_terminal_agent_icon(context: TerminalAgentIconContext) -> Option<TerminalIconStyle> {
+        extension().style_terminal_agent_icon(context)
     }
 }
 

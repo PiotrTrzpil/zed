@@ -1,47 +1,12 @@
-//! How the badges pinned with `zed-term-badge` look. Each names a kind of work (`bug`,
-//! `refactor`, `feature`, …) and gets a Lucide icon, a color and a label from
-//! `badges.json`, which `zed-term-badge` reads too.
+//! How the badges pinned on a terminal tab look. The extension that detects the agent
+//! styles them through its icon style, each with an icon, a color and a label.
 
-use std::{str::FromStr as _, sync::LazyLock};
+use std::str::FromStr as _;
 
-use collections::HashMap;
 use gpui::{App, Hsla, SharedString, rgb};
-use serde::Deserialize;
 use terminal::agent::{AgentBadgeStyle, AgentIconSource};
 use theme::ActiveTheme as _;
 use ui::{Color, Icon, IconName, IconSize};
-
-/// Shown for a name the list does not have.
-const FALLBACK_BADGE: &str = "other";
-
-#[derive(Deserialize)]
-struct BadgeFile {
-    badges: HashMap<String, BadgeSpec>,
-}
-
-#[derive(Deserialize)]
-struct BadgeSpec {
-    icon: String,
-    color: String,
-    label: String,
-}
-
-static BADGES: LazyLock<HashMap<String, BadgeLook>> = LazyLock::new(|| {
-    let file: BadgeFile =
-        serde_json::from_str(include_str!("badges.json")).expect("badges.json is valid");
-    file.badges
-        .into_iter()
-        .map(|(name, spec)| {
-            let look = BadgeLook {
-                icon: lucide_icon(&spec.icon),
-                external_svg: None,
-                color: BadgeColor::parse(&spec.color),
-                label: spec.label.into(),
-            };
-            (name, look)
-        })
-        .collect()
-});
 
 /// Badge colors: Tailwind 600 on light themes, 400 on dark ones. "accent" follows the
 /// theme accent and "gray" the muted text color.
@@ -195,39 +160,19 @@ fn try_lucide_icon(name: &str) -> Option<IconName> {
     IconName::from_str(&snake).ok()
 }
 
-/// `ListTodo` → `IconName::LucideListTodo`, imported by `script/import-lucide-icons`.
-fn lucide_icon(name: &str) -> IconName {
-    try_lucide_icon(name).unwrap_or_else(|| panic!("no Lucide icon {name} in Zed"))
-}
-
-/// How the badge `name` looks, or the `other` badge for a name not in the list.
-pub(crate) fn badge_look(name: &str) -> BadgeLook {
-    BADGES
-        .get(name)
-        .or_else(|| BADGES.get(FALLBACK_BADGE))
-        .cloned()
-        .expect("badges.json has the fallback badge")
-}
-
-pub(crate) fn badge_look_for_agent(
-    name: &str,
-    overrides: &HashMap<String, AgentBadgeStyle>,
-) -> BadgeLook {
-    if let Some(style) = overrides.get(name) {
-        return BadgeLook::from_extension_style(style);
-    }
-    badge_look(name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn every_badge_has_its_icon() {
-        // Builds the whole list, which panics on an icon that was not imported.
-        assert!(BADGES.contains_key(FALLBACK_BADGE));
-        assert_eq!(badge_look("refactor").icon, IconName::LucideWrench);
-        assert_eq!(badge_look("no-such-badge").icon, IconName::LucideTag);
+    fn extensions_can_name_lucide_icons_in_pascal_case() {
+        assert_eq!(
+            resolve_named_icon("ListTodo"),
+            Some(IconName::LucideListTodo)
+        );
+        assert_eq!(
+            resolve_named_icon("lucide_wrench"),
+            Some(IconName::LucideWrench)
+        );
     }
 }

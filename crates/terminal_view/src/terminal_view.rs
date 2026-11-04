@@ -42,8 +42,8 @@ use terminal::{
     ScrollToBottom, ScrollToTop, Search, ShowCharacterPalette, TaskState, TaskStatus, Terminal,
     TerminalBounds, ToggleViMode,
     agent::{
-        AgentIconOverlay, AgentIconOverlayKind, AgentIconOverlayPosition, AgentIconStyle,
-        AgentInfo, AgentPresence,
+        AgentDetailSection, AgentIconOverlay, AgentIconOverlayKind, AgentIconOverlayPosition,
+        AgentIconStyle, AgentInfo, AgentPresence,
     },
     terminal_settings::{CursorShape, TerminalSettings},
 };
@@ -59,10 +59,11 @@ use ui::{
 use util::ResultExt;
 use workspace::{
     CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal, OpenOptions,
-    Pane, ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
+    Pane, Toast, ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
     item::{
         HighlightedText, Item, ItemEvent, SerializableItem, TabContentParams, TabTooltipContent,
     },
+    notifications::NotificationId,
     register_serializable_item,
     searchable::{
         Direction, SearchEvent, SearchOptions, SearchToken, SearchableItem, SearchableItemHandle,
@@ -105,6 +106,9 @@ actions!(
     [
         /// Reruns the last executed task in the terminal.
         RerunTask,
+        /// Copies a prompt that starts a new coding agent session carrying on from the
+        /// terminal's agent.
+        CopyAgentHandoff,
     ]
 );
 
@@ -148,7 +152,55 @@ fn agent_logo_icon(agent: &AgentInfo) -> Icon {
     }
 }
 
-/// The agent's status in words: "Claude is working · 2 background tasks".
+/// A group of facts from the agent's extension in the hover peek: an optional heading,
+/// then label and value rows, each with a meter when the extension gave a percentage.
+fn render_agent_detail_section(section: &AgentDetailSection, cx: &App) -> AnyElement {
+    let colors = cx.theme().colors();
+    v_flex()
+        .gap_0p5()
+        .when(!section.title.trim().is_empty(), |this| {
+            this.child(
+                Label::new(section.title.clone())
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted)
+                    .weight(FontWeight::SEMIBOLD),
+            )
+        })
+        .children(section.rows.iter().map(|row| {
+            v_flex()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .justify_between()
+                        .child(
+                            Label::new(row.label.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(Label::new(row.value.clone()).size(LabelSize::Small)),
+                )
+                .when_some(row.percent, |this, percent| {
+                    this.child(
+                        div()
+                            .h(px(3.))
+                            .w_full()
+                            .rounded_sm()
+                            .bg(colors.element_background)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_sm()
+                                    .bg(colors.text_accent)
+                                    .w(relative(f32::from(percent.min(100)) / 100.)),
+                            ),
+                    )
+                })
+        }))
+        .into_any_element()
+}
+
+/// The agent's status in words, e.g. "<agent> is working · 2 background tasks".
 fn agent_status_label(agent: &AgentInfo) -> Option<String> {
     if let Some(custom_label) = &agent.status_label {
         return Some(custom_label.to_string());
@@ -177,20 +229,11 @@ fn agent_status_label(agent: &AgentInfo) -> Option<String> {
 }
 
 fn badge_looks_for_agent(agent: &AgentInfo) -> Vec<badges::BadgeLook> {
-    if let Some(style) = &agent.icon_style
-        && !style.badges.is_empty()
-    {
-        return style
-            .badges
-            .iter()
-            .map(badges::BadgeLook::from_extension_style)
-            .collect();
-    }
     agent
-        .badges
-        .names
+        .icon_style
         .iter()
-        .map(|name| badges::badge_look_for_agent(name, &agent.badge_styles))
+        .flat_map(|style| &style.badges)
+        .map(badges::BadgeLook::from_extension_style)
         .collect()
 }
 
@@ -207,9 +250,11 @@ fn badge_row(looks: &[badges::BadgeLook], cx: &App) -> impl IntoElement {
         .bottom(px(LOGO - 4.))
         .left(px((LOGO - width) / 2.))
         .gap(px(GAP))
-        .children(looks.iter().map(|look| {
-            look.render_icon(IconSize::Custom(rems_from_px(ICON)), look.color(cx))
-        }))
+        .children(
+            looks
+                .iter()
+                .map(|look| look.render_icon(IconSize::Custom(rems_from_px(ICON)), look.color(cx))),
+        )
 }
 
 /// How the terminal panel shows one of its terminals.
@@ -226,6 +271,13 @@ enum PanelPlacement {
 struct AgentIdleAttention(HashMap<EntityId, EntityId>);
 
 impl Global for AgentIdleAttention {}
+
+/// Per workspace, the terminal you focused last. Only its agent rings `agent_ready_bell`,
+/// so agents finishing in terminals you left long ago stay quiet.
+#[derive(Default)]
+struct LastUsedTerminal(HashMap<EntityId, EntityId>);
+
+impl Global for LastUsedTerminal {}
 
 ///A terminal view, maintains the PTY's file handles and communicates with the terminal
 pub struct TerminalView {
@@ -695,7 +747,7 @@ impl TerminalView {
     /// The agent's logo with its status dots: an amber
     /// dot while it works, a pulsing green one while it waits on you (with a check when
     /// it marked its task done), a blue count of background work, and a turning ring
-    /// while Grok runs loops.
+    /// while it runs loops.
     fn agent_icon(&self, agent: &AgentInfo, active: bool, cx: &App) -> AnyElement {
         if let Some(style) = &agent.icon_style {
             return self.render_custom_agent_icon(agent, style, active, cx);
@@ -838,10 +890,9 @@ impl TerminalView {
             }
         };
         let element = match &overlay.kind {
-            AgentIconOverlayKind::Dot(size) => position_div(-2.)
-                .size(px(*size))
-                .rounded_full()
-                .bg(hsla),
+            AgentIconOverlayKind::Dot(size) => {
+                position_div(-2.).size(px(*size)).rounded_full().bg(hsla)
+            }
             AgentIconOverlayKind::CheckDot(size) => {
                 let check_size = (*size - 4.).max(6.);
                 position_div(-2.)
@@ -914,8 +965,8 @@ impl TerminalView {
         }
     }
 
-    /// The tab's hover peek: the title, Grok's summary, the badges
-    /// with their names, the status, and the last prompt sent.
+    /// The tab's hover peek: the title, the last turn's summary, the extension's details,
+    /// the badges with their names, the status, and the last prompt sent.
     fn agent_peek(
         &self,
         agent: AgentInfo,
@@ -951,6 +1002,12 @@ impl TerminalView {
                             .color(Color::Muted),
                     )
                 })
+                .children(
+                    agent
+                        .details
+                        .iter()
+                        .map(|section| render_agent_detail_section(section, cx)),
+                )
                 .when(!badges.is_empty(), |this| {
                     this.child(h_flex().flex_wrap().gap_x_3().gap_y_1().children(
                         badges.iter().map(|(look, color)| {
@@ -1103,21 +1160,32 @@ impl TerminalView {
                             .tooltip(Tooltip::text(folder.to_string_lossy().into_owned())),
                     )
                 })
-                .when_some(agent, |this, agent| {
-                    let status = agent.status;
-                    this.when(tile.is_none(), |this| {
-                        this.child(agent_logo_icon(&agent).size(IconSize::Small))
-                    })
-                    .when(status.loops > 0, |this| {
-                        this.child(count_label(match status.loops {
-                            1 => "loop".to_owned(),
-                            loops => format!("{loops} loops"),
-                        }))
-                    })
-                    .when(status.background > 0, |this| {
-                        this.child(count_label(format!("{} bg", status.background)))
-                    })
-                })
+                // An extension that styles the agent draws its status on the icon, so the
+                // header shows that icon instead of its own counts.
+                .when_some(
+                    agent
+                        .as_ref()
+                        .filter(|agent| tile.is_none() && agent.icon_style.is_some()),
+                    |this, agent| this.child(self.agent_icon(agent, false, cx)),
+                )
+                .when_some(
+                    agent.filter(|agent| agent.icon_style.is_none()),
+                    |this, agent| {
+                        let status = agent.status;
+                        this.when(tile.is_none(), |this| {
+                            this.child(agent_logo_icon(&agent).size(IconSize::Small))
+                        })
+                        .when(status.loops > 0, |this| {
+                            this.child(count_label(match status.loops {
+                                1 => "loop".to_owned(),
+                                loops => format!("{loops} loops"),
+                            }))
+                        })
+                        .when(status.background > 0, |this| {
+                            this.child(count_label(format!("{} bg", status.background)))
+                        })
+                    },
+                )
                 .when(tile.is_none(), |this| {
                     this.child(
                         IconButton::new(
@@ -1259,6 +1327,40 @@ impl TerminalView {
         }
     }
 
+    fn is_last_used(&self, cx: &App) -> bool {
+        cx.try_global::<LastUsedTerminal>()
+            .is_some_and(|last_used| {
+                last_used.0.get(&self.workspace.entity_id()) == Some(&self.self_handle.entity_id())
+            })
+    }
+
+    fn copy_agent_handoff(
+        &mut self,
+        _: &CopyAgentHandoff,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handoff = self.terminal.read(cx).agent_handoff(cx);
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |_, cx| {
+            let handoff = handoff.await;
+            workspace.update(cx, |workspace, cx| {
+                let message = match handoff {
+                    Some(handoff) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(handoff));
+                        "Copied a prompt that carries on from this agent session"
+                    }
+                    None => "This terminal's agent has no handoff prompt",
+                };
+                workspace.show_toast(
+                    Toast::new(NotificationId::unique::<CopyAgentHandoff>(), message),
+                    cx,
+                );
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     fn clear_idle_attention(&self, cx: &mut App) -> bool {
         if !self.has_idle_attention(cx) {
             return false;
@@ -1312,6 +1414,7 @@ impl TerminalView {
             .upgrade()
             .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
             .is_some_and(|terminal_panel| terminal_panel.read(cx).assistant_enabled());
+        let has_agent = self.terminal.read(cx).agent().is_some();
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
                 .when(self.shows_workspace_actions(), |menu| {
@@ -1335,6 +1438,10 @@ impl TerminalView {
                     !self.read_only && !matches!(self.mode, TerminalMode::Embedded { .. }),
                     |menu| menu.action("Clear", Box::new(Clear)),
                 )
+                .when(has_agent, |menu| {
+                    menu.separator()
+                        .action("Copy Agent Handoff", Box::new(CopyAgentHandoff))
+                })
                 .when(
                     assistant_enabled && !matches!(self.mode, TerminalMode::Embedded { .. }),
                     |menu| {
@@ -2004,7 +2111,10 @@ fn subscribe_for_terminal_events(
                     if turned_green {
                         let focused = terminal_view.focus_handle.is_focused(window);
                         terminal_view.note_idle_attention(focused, cx);
-                        if !focused && TerminalSettings::get_global(cx).agent_ready_bell {
+                        if !focused
+                            && TerminalSettings::get_global(cx).agent_ready_bell
+                            && terminal_view.is_last_used(cx)
+                        {
                             window.play_system_bell();
                         }
                     }
@@ -2149,6 +2259,10 @@ impl TerminalView {
         if self.clear_idle_attention(cx) {
             cx.emit(ItemEvent::UpdateTab);
         }
+        let terminal_view = cx.entity_id();
+        cx.default_global::<LastUsedTerminal>()
+            .0
+            .insert(self.workspace.entity_id(), terminal_view);
         self.terminal.update(cx, |terminal, _| {
             terminal.set_cursor_shape(self.cursor_shape);
             if !self.read_only {
@@ -2213,6 +2327,7 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle(cx))
             .key_context(self.dispatch_context(cx))
             .on_action(cx.listener(TerminalView::send_text))
+            .on_action(cx.listener(TerminalView::copy_agent_handoff))
             .on_action(cx.listener(TerminalView::send_keystroke))
             .on_action(cx.listener(TerminalView::copy))
             .on_action(cx.listener(TerminalView::editor_copy))

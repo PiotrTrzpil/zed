@@ -113,6 +113,13 @@
     // The unit for image file sizes: "binary" (KiB, MiB) or decimal (KB, MB)
     "unit": "binary",
   },
+  // Settings for opening files in a preview, for file types that have one (such as SVG)
+  "file_preview": {
+    // Globs of files to open in a preview instead of a text editor.
+    // The source can still be opened from the preview with `preview: open source`.
+    // Set to [] to always open files as text.
+    "open_by_default": ["**/*.svg"],
+  },
   // Markdown preview settings
   "markdown_preview": {
     // The default font size for the markdown preview. Falls back to the UI font size if unset.
@@ -2208,22 +2215,19 @@
       // Drag the inner edge of the list to change it.
       "width": 160,
     },
-    // Whether to ring the system bell when a coding agent (Claude Code, Grok, Codex, Antigravity)
-    // finishes a turn in a terminal you are not looking at. Its tab is marked either way.
+    // Whether to ring the system bell when a coding agent that an extension detects
+    // finishes a turn in the terminal you used last while you are looking elsewhere. Agents in
+    // other terminals stay quiet. Its tab is marked either way.
     "agent_ready_bell": false,
     // Whether terminals in the terminal panel show a bar above them with the session's
     // title, its folder, its agent, and buttons to move or hide the panel and close the
     // terminal.
     "header": false,
-    // Commands offered under the terminal panel's "New…" button. Each opens a new
-    // terminal and runs its command in the shell, which stays when the command exits.
-    "templates": [
-      { "name": "Claude Code", "command": "claude" },
-      { "name": "Claude Code (skip permissions)", "command": "claude --dangerously-skip-permissions" },
-      { "name": "Grok", "command": "grok" },
-      { "name": "Grok (always approve)", "command": "grok --always-approve" },
-      { "name": "Antigravity", "command": "agy" },
-    ],
+    // Commands offered under the terminal panel's "New…" button, after the coding agents
+    // that extensions offer there. Each opens a new terminal and runs its command in the
+    // shell, which stays when the command exits, e.g.
+    // [{ "name": "Dev Server", "command": "pnpm dev" }]
+    "templates": [],
     // Scrollbar-related settings
     "scrollbar": {
       // When to show the scrollbar in the terminal.

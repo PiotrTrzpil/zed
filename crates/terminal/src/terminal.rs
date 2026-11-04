@@ -3195,9 +3195,21 @@ impl Terminal {
             .detach();
     }
 
-    /// The coding agent in the foreground (Claude Code, Grok, Codex, Antigravity), if any.
+    /// The coding agent an extension detected in the foreground, if any.
     pub fn agent(&self) -> Option<agent::AgentInfo> {
         self.agent.info()
+    }
+
+    /// Asks the agent's extension for a prompt that starts a new session carrying on from
+    /// the foreground agent's conversation. `None` when no agent runs or none can hand off.
+    pub fn agent_handoff(&self, cx: &App) -> Task<Option<String>> {
+        let kind = self.agent.hold.shown().map(|status| status.kind);
+        match kind.zip(self.agent.pid) {
+            Some((kind, pid)) => {
+                cx.background_spawn(agent::TerminalAgentRegistry::agent_handoff(kind, pid))
+            }
+            None => Task::ready(None),
+        }
     }
 
     fn foreground_process_snapshot(&self) -> Option<(u32, String, Vec<String>)> {
@@ -3257,12 +3269,11 @@ impl Terminal {
         let process_snapshot = self.foreground_process_snapshot();
         let known_foreground = self.foreground_agent();
         let cached_miss = process_snapshot.as_ref().is_some_and(|(pid, name, _)| {
-            self.agent
-                .detected_process
-                .as_ref()
-                .is_some_and(|(cached_pid, cached_name, cached_kind)| {
+            self.agent.detected_process.as_ref().is_some_and(
+                |(cached_pid, cached_name, cached_kind)| {
                     cached_pid == pid && cached_name == name && cached_kind.is_none()
-                })
+                },
+            )
         });
         let lines = if known_foreground.is_some() || (process_snapshot.is_some() && !cached_miss) {
             screen_rows_text(&self.term.lock_unfair())
@@ -3332,12 +3343,12 @@ impl Terminal {
                     self.agent.title = None;
                     self.agent.description = None;
                     self.agent.last_input = None;
+                    self.agent.details.clear();
                     self.agent.session_id = None;
                     self.agent.conversation_badges.clear();
                     self.agent.conversation_done = None;
                     self.agent.conversation_link = None;
                     self.agent.icon_style = None;
-                    self.agent.badge_styles.clear();
                 }
                 if let Some(pid) = pid {
                     self.refresh_agent_title(status.kind, pid, now, cx);
@@ -3351,6 +3362,7 @@ impl Terminal {
                 self.agent.title = None;
                 self.agent.description = None;
                 self.agent.last_input = None;
+                self.agent.details.clear();
                 self.agent.session_id = None;
                 self.agent.conversation_badges.clear();
                 self.agent.conversation_done = None;
@@ -3358,7 +3370,6 @@ impl Terminal {
                 self.agent.title_task = None;
                 self.agent.title_read_at = None;
                 self.agent.icon_style = None;
-                self.agent.badge_styles.clear();
                 self.agent.style_task = None;
                 cx.emit(Event::AgentChanged);
             }
@@ -3396,6 +3407,7 @@ impl Terminal {
                 let changed = this.agent.title != conversation.title
                     || this.agent.description != conversation.description
                     || this.agent.last_input != conversation.last_input
+                    || this.agent.details != conversation.details
                     || this.agent.session_id != conversation.session_id
                     || this.agent.conversation_badges != conversation.badges
                     || this.agent.conversation_done != conversation.done
@@ -3410,6 +3422,7 @@ impl Terminal {
                     this.agent.title = conversation.title;
                     this.agent.description = conversation.description;
                     this.agent.last_input = conversation.last_input;
+                    this.agent.details = conversation.details;
                     this.agent.session_id = conversation.session_id;
                     this.agent.conversation_badges = conversation.badges;
                     this.agent.conversation_done = conversation.done;
@@ -3422,7 +3435,7 @@ impl Terminal {
         }));
     }
 
-    /// Reads the badge file the agent writes with `zed-term-badge`. Runs with each
+    /// Reads the badge file the agent writes through a badge helper. Runs with each
     /// scan, so badges show while the agent works, not only when its turn ends.
     fn refresh_agent_badges(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.agent.badges_path.clone() else {
@@ -3453,8 +3466,7 @@ impl Terminal {
 
     fn refresh_agent_style(&mut self, cx: &mut Context<Self>) {
         if !agent::TerminalAgentRegistry::has_extensions() {
-            if self.agent.icon_style.take().is_some() || !self.agent.badge_styles.is_empty() {
-                self.agent.badge_styles.clear();
+            if self.agent.icon_style.take().is_some() {
                 cx.emit(Event::AgentChanged);
             }
             return;
@@ -3479,12 +3491,10 @@ impl Terminal {
                 done,
             )
             .await;
-            let badge_styles = agent::TerminalAgentRegistry::badge_styles(badge_names).await;
             this.update(cx, |this, cx| {
                 this.agent.style_task = None;
-                if this.agent.icon_style != icon_style || this.agent.badge_styles != badge_styles {
+                if this.agent.icon_style != icon_style {
                     this.agent.icon_style = icon_style;
-                    this.agent.badge_styles = badge_styles;
                     cx.emit(Event::AgentChanged);
                 }
             })

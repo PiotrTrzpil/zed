@@ -980,6 +980,26 @@ impl From<terminal_agent::TerminalAgentConversation> for extension::TerminalAgen
             badges: value.badges,
             done: value.done,
             link: value.link,
+            details: value.details.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalAgentDetailSection> for extension::TerminalAgentDetailSection {
+    fn from(value: terminal_agent::TerminalAgentDetailSection) -> Self {
+        Self {
+            title: value.title,
+            rows: value.rows.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalAgentDetail> for extension::TerminalAgentDetail {
+    fn from(value: terminal_agent::TerminalAgentDetail) -> Self {
+        Self {
+            label: value.label,
+            value: value.value,
+            percent: value.percent,
         }
     }
 }

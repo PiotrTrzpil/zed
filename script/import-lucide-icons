@@ -3,11 +3,11 @@
 
 Usage:
   script/import-lucide-icons <lucide-react package dir> <Name>...
-  script/import-lucide-icons <lucide-react package dir> --from-badges
+  script/import-lucide-icons <lucide-react package dir> --from-badges <badges.json>
 
 Names are Lucide's PascalCase names (`CalendarDays`, `BarChart3`), aliases included.
-`--from-badges` takes every `icon` in the terminal badge list
-(`crates/terminal_view/src/badges.json`). Each icon becomes
+`--from-badges` takes every `icon` in a terminal badge list, such as the one an
+extension keeps for `terminal_badge_style`. Each icon becomes
 `assets/icons/lucide_<name>.svg` and an `IconName` variant; ones already there are
 rewritten in place. Lucide is ISC licensed, listed in `assets/icons/LICENSES`.
 """
@@ -20,7 +20,6 @@ from pathlib import Path
 ZED = Path(__file__).resolve().parent.parent
 ICONS_DIR = ZED / "assets" / "icons"
 ICONS_RS = ZED / "crates" / "icons" / "src" / "icons.rs"
-BADGES_JSON = ZED / "crates" / "terminal_view" / "src" / "badges.json"
 
 EXPORT_RE = re.compile(r"export \{ ([^}]*) \} from '\./icons/([a-z0-9-]+)\.js';")
 DEFAULT_AS_RE = re.compile(r"default as (\w+)")
@@ -92,7 +91,9 @@ def main() -> None:
         raise SystemExit(__doc__)
     package = Path(sys.argv[1]).expanduser()
     if sys.argv[2] == "--from-badges":
-        badges = json.loads(BADGES_JSON.read_text())["badges"]
+        if len(sys.argv) != 4:
+            raise SystemExit(__doc__)
+        badges = json.loads(Path(sys.argv[3]).expanduser().read_text())["badges"]
         names = sorted({spec["icon"] for spec in badges.values()})
     else:
         names = sys.argv[2:]

@@ -20,7 +20,8 @@ use terminal::{
     terminal_settings::TerminalSettings,
 };
 use util::{
-    command::new_std_command, get_default_system_shell, get_system_shell, maybe, rel_path::RelPath,
+    ResultExt, command::new_std_command, get_default_system_shell, get_system_shell, maybe,
+    rel_path::RelPath,
 };
 
 use crate::{Project, ProjectPath};
@@ -762,15 +763,33 @@ impl extension::ExtensionTerminalAgentProxy for TerminalAgentRegistryProxy {
         let descriptors = agents
             .into_iter()
             .map(|(id, entry)| {
-                let icon = entry
-                    .icon
-                    .as_deref()
-                    .map(|icon| terminal::agent::AgentIconSource::from_extension_str(icon, &extension_dir));
+                let icon = entry.icon.as_deref().map(|icon| {
+                    terminal::agent::AgentIconSource::from_extension_str(icon, &extension_dir)
+                });
+                let launches = entry
+                    .launch
+                    .into_iter()
+                    .map(|launch| terminal::agent::AgentLaunch {
+                        name: launch.name,
+                        command: launch.command,
+                        icon: launch
+                            .icon
+                            .as_deref()
+                            .map(|icon| {
+                                terminal::agent::AgentIconSource::from_extension_str(
+                                    icon,
+                                    &extension_dir,
+                                )
+                            })
+                            .or_else(|| icon.clone()),
+                    })
+                    .collect();
                 terminal::agent::TerminalAgentDescriptor::new(
                     id.as_ref(),
                     entry.name,
                     entry.commands,
                     icon,
+                    launches,
                 )
             })
             .collect();
@@ -809,9 +828,11 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
     ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentKind>> {
         let extension = self.extension.clone();
         async move {
-            let detected = extension.detect_terminal_agent(command, argv).await.ok()??;
-            let trimmed = detected.trim();
-            (!trimmed.is_empty()).then(|| terminal::agent::AgentKind::from_id(trimmed))
+            let detected = extension
+                .detect_terminal_agent(command, argv)
+                .await
+                .ok()??;
+            terminal::agent::TerminalAgentRegistry::declared_agent(&detected)
         }
         .boxed()
     }
@@ -879,7 +900,45 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                     .collect(),
                 done: conversation.done,
                 link: conversation.link.filter(|link| !link.trim().is_empty()),
+                details: conversation
+                    .details
+                    .into_iter()
+                    .filter_map(|section| {
+                        let rows: Vec<_> = section
+                            .rows
+                            .into_iter()
+                            .filter(|row| !row.label.trim().is_empty())
+                            .map(|row| terminal::agent::AgentDetail {
+                                label: row.label,
+                                value: row.value,
+                                percent: row.percent.map(|percent| percent.min(100)),
+                            })
+                            .collect();
+                        (!rows.is_empty()).then(|| terminal::agent::AgentDetailSection {
+                            title: section.title,
+                            rows,
+                        })
+                    })
+                    .collect(),
             })
+        }
+        .boxed()
+    }
+
+    fn agent_handoff(
+        &self,
+        kind: terminal::agent::AgentKind,
+        pid: u32,
+    ) -> futures::future::BoxFuture<'static, Option<String>> {
+        let extension = self.extension.clone();
+        let agent_id = kind.id().to_owned();
+        async move {
+            extension
+                .terminal_agent_handoff(agent_id, pid)
+                .await
+                .log_err()
+                .flatten()
+                .filter(|handoff| !handoff.trim().is_empty())
         }
         .boxed()
     }
@@ -987,26 +1046,6 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 badges,
                 done: style.done,
                 link: style.link.filter(|link| !link.trim().is_empty()),
-            })
-        }
-        .boxed()
-    }
-
-    fn badge_style(
-        &self,
-        badge_name: String,
-    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentBadgeStyle>> {
-        let extension = self.extension.clone();
-        let extension_dir = self.extension_dir.clone();
-        async move {
-            let badge = extension.terminal_badge_style(badge_name).await.ok()??;
-            Some(terminal::agent::AgentBadgeStyle {
-                icon: terminal::agent::AgentIconSource::from_extension_str(
-                    &badge.icon,
-                    &extension_dir,
-                ),
-                color: badge.color.into(),
-                label: badge.label.into(),
             })
         }
         .boxed()

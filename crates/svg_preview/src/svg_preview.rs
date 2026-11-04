@@ -14,6 +14,8 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    // Registered after the editor so that `.svg` paths open as a preview instead of as text.
+    workspace::register_project_item::<svg_preview_view::SvgPreviewView>(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else {
             return;

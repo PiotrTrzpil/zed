@@ -210,6 +210,7 @@ impl VsCodeSettings {
             helix_mode: None,
             hide_mouse: None,
             image_viewer: None,
+            file_preview: None,
             markdown_preview: None,
             journal: None,
             language_models: None,

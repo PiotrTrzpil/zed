@@ -2,24 +2,28 @@ use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
+use editor::file_preview::{self, FilePreview, PreviewedBuffer};
 use file_icons::FileIcons;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    RenderImage, Styled, Subscription, Task, WeakEntity, Window, div, img,
+    App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, RenderImage, Styled, Subscription, Task, WeakEntity, Window, div, img,
 };
 use language::{Buffer, BufferEvent};
 use multi_buffer::MultiBuffer;
-use project::ProjectPath;
-use ui::prelude::*;
-use workspace::item::Item;
+use project::{Project, ProjectPath};
+use ui::{Tooltip, prelude::*};
+use workspace::item::{Item, ItemBufferKind};
 use workspace::notifications::NotifyResultExt;
 use workspace::{Pane, Workspace};
+use zed_actions::preview::OpenSource;
 
 use crate::{OpenFollowingPreview, OpenPreview, OpenPreviewToTheSide};
 
 pub struct SvgPreviewView {
     focus_handle: FocusHandle,
     buffer: Option<Entity<Buffer>>,
+    /// Set when the preview was opened for a path, so the pane treats it as that file's item.
+    previewed_buffer: Option<Entity<PreviewedBuffer<Self>>>,
     current_svg: Option<Result<Arc<RenderImage>, SharedString>>,
     _refresh: Task<()>,
     _buffer_subscription: Option<Subscription>,
@@ -43,32 +47,47 @@ impl SvgPreviewView {
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
         cx.new(|cx| {
-            let workspace_subscription = if mode == SvgPreviewMode::Follow
-                && let Some(workspace) = workspace_handle.upgrade()
-            {
-                Some(Self::subscribe_to_workspace(workspace, window, cx))
+            let followed_workspace = if mode == SvgPreviewMode::Follow {
+                workspace_handle.upgrade()
             } else {
                 None
             };
-
-            let buffer = active_buffer.read_with(cx, |buffer, _cx| buffer.as_singleton());
-
-            let subscription = buffer
-                .as_ref()
-                .map(|buffer| Self::create_buffer_subscription(buffer, window, cx));
-
-            let mut this = Self {
-                focus_handle: cx.focus_handle(),
-                buffer,
-                current_svg: None,
-                _buffer_subscription: subscription,
-                _workspace_subscription: workspace_subscription,
-                _refresh: Task::ready(()),
-            };
-            this.render_image(window, cx);
-
-            this
+            let buffer = active_buffer.read(cx).as_singleton();
+            Self::build(buffer, followed_workspace, window, cx)
         })
+    }
+
+    fn build(
+        buffer: Option<Entity<Buffer>>,
+        followed_workspace: Option<Entity<Workspace>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let workspace_subscription = followed_workspace
+            .map(|workspace| Self::subscribe_to_workspace(workspace, window, cx));
+        let buffer_subscription = buffer
+            .as_ref()
+            .map(|buffer| Self::create_buffer_subscription(buffer, window, cx));
+
+        let mut this = Self {
+            focus_handle: cx.focus_handle(),
+            buffer,
+            previewed_buffer: None,
+            current_svg: None,
+            _buffer_subscription: buffer_subscription,
+            _workspace_subscription: workspace_subscription,
+            _refresh: Task::ready(()),
+        };
+        this.render_image(window, cx);
+        this
+    }
+
+    fn open_source(&mut self, _: &OpenSource, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(buffer) = self.buffer.clone() else {
+            return;
+        };
+        let preview = cx.entity();
+        file_preview::open_source(buffer, &preview, window, cx);
     }
 
     fn subscribe_to_workspace(
@@ -314,13 +333,10 @@ impl SvgPreviewView {
 
 impl Render for SvgPreviewView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("SvgPreview")
-            .key_context("SvgPreview")
-            .track_focus(&self.focus_handle(cx))
-            .size_full()
-            .bg(cx.theme().colors().editor_background)
-            .flex()
+        let content = v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .justify_center()
             .items_center()
             .map(|this| match self.current_svg.clone() {
@@ -336,7 +352,33 @@ impl Render for SvgPreviewView {
                 }
                 Some(Err(e)) => this.child(div().p_4().child(e).into_any_element()),
                 None => this.child(div().p_4().child("No SVG file selected")),
+            });
+
+        v_flex()
+            .id("SvgPreview")
+            .key_context("SvgPreview")
+            .track_focus(&self.focus_handle(cx))
+            .on_action(cx.listener(Self::open_source))
+            .size_full()
+            .bg(cx.theme().colors().editor_background)
+            .when(self.buffer.is_some(), |this| {
+                let focus_handle = self.focus_handle.clone();
+                this.child(
+                    h_flex().w_full().justify_end().p_1().child(
+                        Button::new("svg-preview-open-source", "View Source")
+                            .start_icon(Icon::new(IconName::Code).size(IconSize::Small))
+                            .label_size(LabelSize::Small)
+                            .tooltip(Tooltip::for_action_title(
+                                "Open the SVG source in an editor",
+                                &OpenSource,
+                            ))
+                            .on_click(move |_, window, cx| {
+                                focus_handle.dispatch_action(&OpenSource, window, cx);
+                            }),
+                    ),
+                )
             })
+            .child(content)
     }
 }
 
@@ -350,6 +392,24 @@ impl EventEmitter<()> for SvgPreviewView {}
 
 impl Item for SvgPreviewView {
     type Event = ();
+
+    fn buffer_kind(&self, _cx: &App) -> ItemBufferKind {
+        if self.previewed_buffer.is_some() {
+            ItemBufferKind::Singleton
+        } else {
+            ItemBufferKind::None
+        }
+    }
+
+    fn for_each_project_item(
+        &self,
+        cx: &App,
+        f: &mut dyn FnMut(EntityId, &dyn project::ProjectItem),
+    ) {
+        if let Some(previewed_buffer) = &self.previewed_buffer {
+            f(previewed_buffer.entity_id(), previewed_buffer.read(cx));
+        }
+    }
 
     fn tab_icon(&self, _window: &Window, cx: &App) -> Option<Icon> {
         self.buffer
@@ -373,4 +433,27 @@ impl Item for SvgPreviewView {
     }
 
     fn to_item_events(_event: &Self::Event, _f: &mut dyn FnMut(workspace::item::ItemEvent)) {}
+}
+
+impl FilePreview for SvgPreviewView {
+    fn can_preview(path: &Path) -> bool {
+        Self::is_svg_path(path)
+    }
+}
+
+impl workspace::ProjectItem for SvgPreviewView {
+    type Item = PreviewedBuffer<Self>;
+
+    fn for_project_item(
+        _project: Entity<Project>,
+        _pane: Option<&Pane>,
+        previewed_buffer: Entity<Self::Item>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let buffer = previewed_buffer.read(cx).buffer().clone();
+        let mut this = Self::build(Some(buffer), None, window, cx);
+        this.previewed_buffer = Some(previewed_buffer);
+        this
+    }
 }

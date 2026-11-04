@@ -893,6 +893,16 @@ pub mod wsl_actions {
 }
 
 pub mod preview {
+    use gpui::actions;
+
+    actions!(
+        preview,
+        [
+            /// Opens the source of the previewed file in a text editor.
+            OpenSource
+        ]
+    );
+
     pub mod markdown {
         use gpui::actions;
 

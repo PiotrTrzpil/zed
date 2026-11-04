@@ -22,10 +22,14 @@ use serde::Deserialize;
 
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use task::{RevealStrategy, RevealTarget, Shell, ShellBuilder, SpawnInTerminal, TaskId};
-use terminal::{Terminal, terminal_settings::TerminalSettings};
+use terminal::{
+    Terminal,
+    agent::{AgentIconSource, AgentLaunch, TerminalAgentRegistry},
+    terminal_settings::TerminalSettings,
+};
 use ui::{
-    ButtonLike, Clickable, CommonAnimationExt, ContextMenu, FluentBuilder, PopoverMenu,
-    SplitButton, Toggleable, Tooltip, prelude::*,
+    ButtonLike, Clickable, CommonAnimationExt, ContextMenu, ContextMenuEntry, FluentBuilder,
+    PopoverMenu, SplitButton, Toggleable, Tooltip, prelude::*,
 };
 use util::{ResultExt, TryFutureExt, defer};
 use workspace::{
@@ -44,12 +48,54 @@ use zed_actions::assistant::InlineAssist;
 
 const TERMINAL_PANEL_KEY: &str = "TerminalPanel";
 
-/// Opens a new terminal and runs one of the `terminal.templates` commands in it.
+/// The commands the "New…" menu offers: the agent launch commands of loaded extensions,
+/// then the `terminal.templates` from the settings.
+fn terminal_templates(cx: &App) -> Vec<AgentLaunch> {
+    TerminalAgentRegistry::launches()
+        .into_iter()
+        .chain(
+            TerminalSettings::get_global(cx)
+                .templates
+                .iter()
+                .map(|template| AgentLaunch {
+                    name: template.name.clone(),
+                    command: template.command.clone(),
+                    icon: None,
+                }),
+        )
+        .collect()
+}
+
+fn template_menu_entry(template: AgentLaunch, focus_handle: FocusHandle) -> ContextMenuEntry {
+    let action = NewTerminalFromTemplate {
+        name: template.name.clone(),
+    };
+    let entry = ContextMenuEntry::new(template.name)
+        .action(action.boxed_clone())
+        .icon_color(Color::Muted)
+        // Focus the panel first so the action reaches its workspace, as
+        // `ContextMenu::action` does.
+        .handler(move |window, cx| {
+            window.focus(&focus_handle, cx);
+            window.dispatch_action(action.boxed_clone(), cx);
+        });
+    match template.icon {
+        Some(AgentIconSource::Named(name)) => match crate::badges::resolve_named_icon(&name) {
+            Some(icon) => entry.icon(icon),
+            None => entry,
+        },
+        Some(AgentIconSource::ExternalSvg(path)) => entry.custom_icon_svg(path),
+        None => entry,
+    }
+}
+
+/// Opens a new terminal and runs one of the commands from the "New…" menu in it: an
+/// extension's agent launch command or one of the `terminal.templates`.
 #[derive(Clone, PartialEq, Eq, Deserialize, JsonSchema, Action)]
 #[action(namespace = terminal_panel)]
 #[serde(deny_unknown_fields)]
 pub struct NewTerminalFromTemplate {
-    /// The template's name, as in the settings.
+    /// The command's name, as the "New…" menu shows it.
     pub name: String,
 }
 
@@ -362,20 +408,17 @@ impl TerminalPanel {
                             .with_handle(pane.new_item_context_menu_handle.clone())
                             .menu(move |window, cx| {
                                 let focus_handle = focus_handle.clone();
-                                let templates = TerminalSettings::get_global(cx).templates.clone();
+                                let templates = terminal_templates(cx);
                                 let menu = ContextMenu::build(window, cx, |menu, _, _| {
                                     let mut menu = menu.context(focus_handle.clone()).action(
                                         "New Terminal",
                                         workspace::NewTerminal::default().boxed_clone(),
                                     );
                                     for template in templates {
-                                        menu = menu.action(
-                                            template.name.clone(),
-                                            NewTerminalFromTemplate {
-                                                name: template.name,
-                                            }
-                                            .boxed_clone(),
-                                        );
+                                        menu = menu.item(template_menu_entry(
+                                            template,
+                                            focus_handle.clone(),
+                                        ));
                                     }
                                     menu.separator()
                                         // We want the focus to go back to terminal panel once task modal is dismissed,
@@ -1036,11 +1079,9 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let Some(template) = TerminalSettings::get_global(cx)
-            .templates
-            .iter()
+        let Some(template) = terminal_templates(cx)
+            .into_iter()
             .find(|template| template.name == action.name)
-            .cloned()
         else {
             log::warn!("no terminal template named {:?}", action.name);
             return;
@@ -2239,6 +2280,123 @@ mod tests {
         let panel: SerializedTerminalPanel =
             serde_json::from_str(r#"{"items":[1,2],"active_item_id":2}"#).unwrap();
         assert!(!panel.all_sessions);
+    }
+
+    /// An extension that only declares agents, as one whose manifest lists launch commands.
+    struct ManifestOnlyExtension(Arc<str>);
+
+    impl terminal::agent::TerminalAgentExtensionProvider for ManifestOnlyExtension {
+        fn extension_id(&self) -> &Arc<str> {
+            &self.0
+        }
+
+        fn detect_agent(
+            &self,
+            _: String,
+            _: Vec<String>,
+        ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentKind>> {
+            Box::pin(async { None })
+        }
+
+        fn inspect_agent(
+            &self,
+            _: terminal::agent::AgentKind,
+            _: Vec<String>,
+        ) -> futures::future::BoxFuture<'static, Option<terminal::agent::TerminalAgentInspection>>
+        {
+            Box::pin(async { None })
+        }
+
+        fn agent_conversation(
+            &self,
+            _: terminal::agent::AgentKind,
+            _: u32,
+        ) -> futures::future::BoxFuture<'static, Option<terminal::agent::Conversation>> {
+            Box::pin(async { None })
+        }
+
+        fn agent_handoff(
+            &self,
+            _: terminal::agent::AgentKind,
+            _: u32,
+        ) -> futures::future::BoxFuture<'static, Option<String>> {
+            Box::pin(async { None })
+        }
+
+        fn style_agent_icon(
+            &self,
+            _: terminal::agent::AgentKind,
+            _: terminal::agent::AgentStatus,
+            _: Option<String>,
+            _: Vec<String>,
+            _: bool,
+        ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentIconStyle>> {
+            Box::pin(async { None })
+        }
+    }
+
+    #[gpui::test]
+    async fn test_new_menu_entry_starts_an_extension_launch(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+
+        let extension_id: Arc<str> = "new-menu-launch-test".into();
+        let launch_name = "New Menu Launch Test";
+        TerminalAgentRegistry::register_extension(
+            extension_id.clone(),
+            Arc::new(ManifestOnlyExtension(extension_id.clone())),
+            vec![terminal::agent::TerminalAgentDescriptor::new(
+                "new-menu-launch-test-agent",
+                None,
+                Vec::new(),
+                Some(AgentIconSource::Named("Bot".into())),
+                vec![AgentLaunch {
+                    name: launch_name.to_owned(),
+                    command: "true".to_owned(),
+                    icon: Some(AgentIconSource::Named("Bot".into())),
+                }],
+            )],
+        );
+
+        let workspace = window_handle
+            .update(cx, |multi_workspace, _, _| {
+                multi_workspace.workspace().clone()
+            })
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        // The "+" menu lives in the panel's tab bar, so the panel is open when it's clicked.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<TerminalPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        let terminals_before =
+            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+
+        workspace.update_in(cx, |_, window, cx| {
+            let template = terminal_templates(cx)
+                .into_iter()
+                .find(|template| template.name == launch_name)
+                .expect("the extension's launch command is in the New menu");
+            let focus_handle = terminal_panel.read(cx).focus_handle(cx);
+            let menu = ContextMenu::build(window, cx, |menu, _, _| {
+                menu.item(template_menu_entry(template, focus_handle))
+            });
+            menu.update(cx, |menu, cx| {
+                menu.select_first(&menu::SelectFirst, window, cx);
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        TerminalAgentRegistry::unregister_extension(&extension_id);
+
+        let terminals =
+            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+        assert_eq!(
+            terminals,
+            terminals_before + 1,
+            "clicking the entry opens a terminal"
+        );
     }
 
     #[gpui::test]

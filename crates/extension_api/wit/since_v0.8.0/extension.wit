@@ -187,9 +187,9 @@ world extension {
     /// Reads the conversation metadata for a running terminal agent process.
     export terminal-agent-conversation: func(agent-id: string, pid: u32) -> option<terminal-agent-conversation>;
 
+    /// Writes a prompt that starts a new agent session carrying on from this one.
+    export terminal-agent-handoff: func(agent-id: string, pid: u32) -> option<string>;
+
     /// Customizes the terminal tab icon, status overlays, and badges for a running agent.
     export style-terminal-agent-icon: func(context: terminal-agent-icon-context) -> option<terminal-icon-style>;
-
-    /// Returns the visual style for a named terminal badge.
-    export terminal-badge-style: func(badge-name: string) -> option<terminal-badge-style>;
 }

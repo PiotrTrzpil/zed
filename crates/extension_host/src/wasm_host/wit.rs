@@ -1342,13 +1342,14 @@ impl Extension {
         }
     }
 
-    pub async fn call_style_terminal_agent_icon(
+    pub async fn call_terminal_agent_handoff(
         &self,
         store: &mut Store<WasmState>,
-        context: &TerminalAgentIconContext,
-    ) -> wasmtime::Result<Option<TerminalIconStyle>> {
+        agent_id: &str,
+        pid: u32,
+    ) -> wasmtime::Result<Option<String>> {
         match self {
-            Extension::V0_8_0(ext) => ext.call_style_terminal_agent_icon(store, context).await,
+            Extension::V0_8_0(ext) => ext.call_terminal_agent_handoff(store, agent_id, pid).await,
             Extension::V0_6_0(_)
             | Extension::V0_5_0(_)
             | Extension::V0_4_0(_)
@@ -1361,13 +1362,13 @@ impl Extension {
         }
     }
 
-    pub async fn call_terminal_badge_style(
+    pub async fn call_style_terminal_agent_icon(
         &self,
         store: &mut Store<WasmState>,
-        badge_name: &str,
-    ) -> wasmtime::Result<Option<TerminalBadgeStyle>> {
+        context: &TerminalAgentIconContext,
+    ) -> wasmtime::Result<Option<TerminalIconStyle>> {
         match self {
-            Extension::V0_8_0(ext) => ext.call_terminal_badge_style(store, badge_name).await,
+            Extension::V0_8_0(ext) => ext.call_style_terminal_agent_icon(store, context).await,
             Extension::V0_6_0(_)
             | Extension::V0_5_0(_)
             | Extension::V0_4_0(_)
