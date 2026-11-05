@@ -104,6 +104,7 @@ use workspace::{
 };
 use zed_actions::{
     DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize,
+    editor::RevealInFileManager,
     git_panel::ToggleFocus,
     workspace::{CopyPath, CopyRelativePath},
 };
@@ -2818,6 +2819,26 @@ impl GitPanel {
                 .map(|path| path.display(path_style).into_owned())
                 .join("\n"),
         ));
+    }
+
+    fn reveal_in_file_manager(
+        &mut self,
+        _: &RevealInFileManager,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.active_repository.as_ref() else {
+            cx.propagate();
+            return;
+        };
+        let paths = self.effective_repo_paths();
+        let [path] = paths.as_slice() else {
+            cx.propagate();
+            return;
+        };
+        let abs_path = repo.read(cx).repo_path_to_abs_path(&path);
+        self.project
+            .update(cx, |project, cx| project.reveal_path(&abs_path, cx));
     }
 
     fn open_selected_entry_on_click(
@@ -8686,6 +8707,11 @@ impl GitPanel {
             "Open File Diff"
         };
         let view_file_title = if plural { "View Files" } else { "View File" };
+        let project = self.project.read(cx);
+        let can_reveal = matches!(target_kind, SelectionTargetKind::File)
+            && !all_deleted
+            && (project.is_local() || project.is_via_wsl_with_host_interop(cx));
+        let reveal_title = ui::utils::reveal_in_file_manager_label(project.is_remote());
         let open_diff_title = if plural { "Open Diffs" } else { "Open Diff" };
         let view_file_history_title = if plural {
             "View File Histories"
@@ -8703,6 +8729,9 @@ impl GitPanel {
                 .separator()
                 .action(copy_path_title, CopyPath.boxed_clone())
                 .action(copy_relative_path_title, CopyRelativePath.boxed_clone())
+                .when(can_reveal, |context_menu| {
+                    context_menu.action(reveal_title, RevealInFileManager.boxed_clone())
+                })
                 .separator()
                 .action_disabled_when(
                     !all_created,
@@ -9675,6 +9704,7 @@ impl Render for GitPanel {
             .on_action(cx.listener(Self::view_file_history))
             .on_action(cx.listener(Self::copy_path))
             .on_action(cx.listener(Self::copy_relative_path))
+            .on_action(cx.listener(Self::reveal_in_file_manager))
             .on_action(cx.listener(Self::view_unstaged_changes))
             .on_action(cx.listener(Self::view_staged_changes))
             .on_action(cx.listener(Self::focus_changes_list))
