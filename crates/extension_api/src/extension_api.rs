@@ -39,9 +39,12 @@ pub use wit::{
     },
     zed::extension::terminal_agent::{
         TerminalAgentConversation, TerminalAgentDetail, TerminalAgentDetailSection,
-        TerminalAgentIconContext, TerminalAgentPresence, TerminalAgentStatus, TerminalBadgeStyle,
+        TerminalAgentFile, TerminalAgentIconContext, TerminalAgentPresence, TerminalAgentStatus,
+        TerminalBadgeStyle, TerminalCaretMark, TerminalCaretMotion, TerminalCaretStyle,
         TerminalIconOverlay, TerminalIconOverlayKind, TerminalIconOverlayPosition,
-        TerminalIconStyle,
+        TerminalIconStyle, TerminalMenuItem, TerminalViewAlign, TerminalViewContext,
+        TerminalViewEffect, TerminalViewKind, TerminalViewLayout, TerminalViewNode,
+        TerminalViewRing, TerminalViewSlot, TerminalViewText, TerminalViewTextSize,
     },
 };
 
@@ -303,10 +306,13 @@ pub trait Extension: Send + Sync {
     }
 
     /// Reads the conversation metadata for a running terminal agent process.
+    /// `project_files` are the agent's `project_files` from the manifest that exist in its
+    /// working directory, with their text; empty for remote terminals.
     fn terminal_agent_conversation(
         &mut self,
         _agent_id: String,
         _pid: u32,
+        _project_files: Vec<TerminalAgentFile>,
     ) -> Option<TerminalAgentConversation> {
         None
     }
@@ -321,6 +327,34 @@ pub trait Extension: Send + Sync {
         &mut self,
         _context: TerminalAgentIconContext,
     ) -> Option<TerminalIconStyle> {
+        None
+    }
+
+    /// Draws a slot of the terminal UI for a running agent, as a flat list of nodes where
+    /// each names its parent by index. `None` keeps Zed's built-in view for the slot.
+    fn render_terminal_view(
+        &mut self,
+        _slot: TerminalViewSlot,
+        _context: TerminalViewContext,
+    ) -> Option<Vec<TerminalViewNode>> {
+        None
+    }
+
+    /// The warning block drawn over the terminal's caret for a running agent. `None` keeps
+    /// the plain caret.
+    fn style_terminal_caret(
+        &mut self,
+        _context: TerminalViewContext,
+    ) -> Option<TerminalCaretStyle> {
+        None
+    }
+
+    /// Handles a click on a view node or menu entry with this action id.
+    fn terminal_view_action(
+        &mut self,
+        _action: String,
+        _context: TerminalViewContext,
+    ) -> Option<TerminalViewEffect> {
         None
     }
 }
@@ -613,8 +647,9 @@ impl wit::Guest for Component {
     fn terminal_agent_conversation(
         agent_id: String,
         pid: u32,
+        project_files: Vec<TerminalAgentFile>,
     ) -> Option<TerminalAgentConversation> {
-        extension().terminal_agent_conversation(agent_id, pid)
+        extension().terminal_agent_conversation(agent_id, pid, project_files)
     }
 
     fn terminal_agent_handoff(agent_id: String, pid: u32) -> Option<String> {
@@ -623,6 +658,24 @@ impl wit::Guest for Component {
 
     fn style_terminal_agent_icon(context: TerminalAgentIconContext) -> Option<TerminalIconStyle> {
         extension().style_terminal_agent_icon(context)
+    }
+
+    fn render_terminal_view(
+        slot: TerminalViewSlot,
+        context: TerminalViewContext,
+    ) -> Option<Vec<TerminalViewNode>> {
+        extension().render_terminal_view(slot, context)
+    }
+
+    fn style_terminal_caret(context: TerminalViewContext) -> Option<TerminalCaretStyle> {
+        extension().style_terminal_caret(context)
+    }
+
+    fn terminal_view_action(
+        action: String,
+        context: TerminalViewContext,
+    ) -> Option<TerminalViewEffect> {
+        extension().terminal_view_action(action, context)
     }
 }
 

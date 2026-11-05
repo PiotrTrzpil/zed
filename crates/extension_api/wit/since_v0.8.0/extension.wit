@@ -15,7 +15,7 @@ world extension {
     use lsp.{completion, symbol};
     use process.{command};
     use slash-command.{slash-command, slash-command-argument-completion, slash-command-output};
-    use terminal-agent.{terminal-agent-conversation, terminal-agent-icon-context, terminal-agent-presence, terminal-agent-status, terminal-badge-style, terminal-icon-overlay, terminal-icon-overlay-kind, terminal-icon-overlay-position, terminal-icon-style};
+    use terminal-agent.{terminal-agent-conversation, terminal-agent-file, terminal-agent-icon-context, terminal-agent-presence, terminal-agent-status, terminal-badge-style, terminal-icon-overlay, terminal-icon-overlay-kind, terminal-icon-overlay-position, terminal-icon-style, terminal-caret-style, terminal-menu-item, terminal-view-context, terminal-view-effect, terminal-view-node, terminal-view-slot};
 
     /// Initializes the extension.
     export init-extension: func();
@@ -185,11 +185,20 @@ world extension {
     export inspect-terminal-agent: func(agent-id: string, lines: list<string>) -> option<terminal-agent-status>;
 
     /// Reads the conversation metadata for a running terminal agent process.
-    export terminal-agent-conversation: func(agent-id: string, pid: u32) -> option<terminal-agent-conversation>;
+    export terminal-agent-conversation: func(agent-id: string, pid: u32, project-files: list<terminal-agent-file>) -> option<terminal-agent-conversation>;
 
     /// Writes a prompt that starts a new agent session carrying on from this one.
     export terminal-agent-handoff: func(agent-id: string, pid: u32) -> option<string>;
 
     /// Customizes the terminal tab icon, status overlays, and badges for a running agent.
     export style-terminal-agent-icon: func(context: terminal-agent-icon-context) -> option<terminal-icon-style>;
+
+    /// Draws a slot of the terminal UI for a running agent; none keeps Zed's built-in view.
+    export render-terminal-view: func(slot: terminal-view-slot, context: terminal-view-context) -> option<list<terminal-view-node>>;
+
+    /// The warning block over the terminal's caret for a running agent; none for the plain caret.
+    export style-terminal-caret: func(context: terminal-view-context) -> option<terminal-caret-style>;
+
+    /// Handles a click on a view node or menu entry with this action id.
+    export terminal-view-action: func(action: string, context: terminal-view-context) -> option<terminal-view-effect>;
 }

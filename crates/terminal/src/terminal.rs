@@ -3349,11 +3349,13 @@ impl Terminal {
                     self.agent.conversation_done = None;
                     self.agent.conversation_link = None;
                     self.agent.icon_style = None;
+                    self.agent.clear_views();
                 }
                 if let Some(pid) = pid {
                     self.refresh_agent_title(status.kind, pid, now, cx);
                 }
                 self.refresh_agent_style(cx);
+                self.schedule_quiet_agent_refresh(cx);
                 cx.emit(Event::AgentChanged);
             }
             agent::HoldOutcome::Cleared => {
@@ -3371,6 +3373,8 @@ impl Terminal {
                 self.agent.title_read_at = None;
                 self.agent.icon_style = None;
                 self.agent.style_task = None;
+                self.agent.quiet_refresh_task = None;
+                self.agent.clear_views();
                 cx.emit(Event::AgentChanged);
             }
             agent::HoldOutcome::Recheck => self.schedule_agent_scan(agent::IDLE_HOLD, cx),
@@ -3389,6 +3393,40 @@ impl Terminal {
         }
     }
 
+    /// Scans run only on output, so an agent waiting on the user is read again every
+    /// [`agent::QUIET_REFRESH`] until it leaves; both reads emit only on a change.
+    fn schedule_quiet_agent_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.agent.quiet_refresh_task.is_some() {
+            return;
+        }
+        self.agent.quiet_refresh_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(agent::QUIET_REFRESH).await;
+                let shown = this
+                    .update(cx, |this, cx| {
+                        let (Some(status), Some(pid)) = (this.agent.hold.shown(), this.agent.pid)
+                        else {
+                            this.agent.quiet_refresh_task = None;
+                            return false;
+                        };
+                        let now = Instant::now();
+                        let read_recently = this.agent.title_read_at.is_some_and(|read_at| {
+                            now.duration_since(read_at) < agent::QUIET_REFRESH
+                        });
+                        if !read_recently {
+                            this.refresh_agent_title(status.kind, pid, now, cx);
+                        }
+                        this.refresh_agent_style(cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !shown {
+                    break;
+                }
+            }
+        }));
+    }
+
     /// Read when the status changes, and every [`agent::TITLE_REFRESH`] while the agent
     /// draws, since it names the conversation during a turn.
     fn refresh_agent_title(
@@ -3399,10 +3437,21 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         self.agent.title_read_at = Some(now);
+        // A remote terminal's working directory is on another machine.
+        let cwd = self.working_directory();
+        let names = agent::TerminalAgentRegistry::project_files(kind);
+        let read_files = cx.background_spawn(async move {
+            match cwd {
+                Some(cwd) if !names.is_empty() => agent::read_project_files(&cwd, &names),
+                _ => Vec::new(),
+            }
+        });
         self.agent.title_task = Some(cx.spawn(async move |this, cx| {
-            let conversation = agent::TerminalAgentRegistry::agent_conversation(kind, pid)
-                .await
-                .unwrap_or_default();
+            let project_files = read_files.await;
+            let conversation =
+                agent::TerminalAgentRegistry::agent_conversation(kind, pid, project_files)
+                    .await
+                    .unwrap_or_default();
             this.update(cx, |this, cx| {
                 let changed = this.agent.title != conversation.title
                     || this.agent.description != conversation.description
@@ -3466,7 +3515,9 @@ impl Terminal {
 
     fn refresh_agent_style(&mut self, cx: &mut Context<Self>) {
         if !agent::TerminalAgentRegistry::has_extensions() {
-            if self.agent.icon_style.take().is_some() {
+            let had_views = !self.agent.views.is_empty() || self.agent.caret_style.is_some();
+            self.agent.clear_views();
+            if self.agent.icon_style.take().is_some() || had_views {
                 cx.emit(Event::AgentChanged);
             }
             return;
@@ -3482,6 +3533,7 @@ impl Terminal {
             .map(|label| label.to_string());
         let badge_names = base_badges.names;
         let done = base_badges.done;
+        let pid = self.agent.pid;
         self.agent.style_task = Some(cx.spawn(async move |this, cx| {
             let icon_style = agent::TerminalAgentRegistry::style_agent_icon(
                 status.kind,
@@ -3489,6 +3541,7 @@ impl Terminal {
                 status_label,
                 badge_names.clone(),
                 done,
+                pid,
             )
             .await;
             this.update(cx, |this, cx| {
@@ -3497,9 +3550,137 @@ impl Terminal {
                     this.agent.icon_style = icon_style;
                     cx.emit(Event::AgentChanged);
                 }
+                // Views follow the style, since it can override the done mark they get.
+                this.refresh_agent_views(cx);
             })
             .ok();
         }));
+    }
+
+    /// Asks the agent's extension to draw each view slot again, and emits when a view
+    /// changed. Runs after every icon style read, and when focus or a slot's width
+    /// bucket changes.
+    pub fn refresh_agent_views(&mut self, cx: &mut Context<Self>) {
+        self.refresh_agent_caret(cx);
+        if !agent::TerminalAgentRegistry::has_extensions() {
+            return;
+        }
+        let contexts: Vec<_> = agent::AgentViewSlot::ALL
+            .into_iter()
+            .filter_map(|slot| Some((slot, self.agent.view_context(slot)?)))
+            .collect();
+        if contexts.is_empty() {
+            return;
+        }
+        self.agent.views_task = Some(cx.spawn(async move |this, cx| {
+            let mut views = HashMap::default();
+            for (slot, context) in contexts {
+                if let Some(nodes) =
+                    agent::TerminalAgentRegistry::render_agent_view(slot, context).await
+                {
+                    views.insert(slot, agent::sanitize_view(nodes).into());
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.agent.views_task = None;
+                if this.agent.views != views {
+                    this.agent.views = views;
+                    cx.emit(Event::AgentChanged);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Asks the agent's extension for the warning drawn over the caret, with the views'
+    /// context and the header's width, unless `terminal.agent_caret_warning` is off. A
+    /// style that asks for a recheck is asked for again after it, which replaces the
+    /// recheck pending; emits only when the style changed.
+    fn refresh_agent_caret(&mut self, cx: &mut Context<Self>) {
+        let enabled = TerminalSettings::get_global(cx).agent_caret_warning
+            && agent::TerminalAgentRegistry::has_extensions();
+        let context = enabled
+            .then(|| self.agent.view_context(agent::AgentViewSlot::Header))
+            .flatten();
+        let Some(context) = context else {
+            let had_style = self.agent.caret_style.is_some();
+            self.agent.clear_caret();
+            if had_style {
+                cx.emit(Event::AgentChanged);
+            }
+            return;
+        };
+        self.agent.caret_task = Some(cx.spawn(async move |this, cx| {
+            let style = agent::TerminalAgentRegistry::style_agent_caret(context)
+                .await
+                .map(agent::sanitize_caret_style);
+            this.update(cx, |this, cx| {
+                this.agent.caret_task = None;
+                this.agent.caret_recheck_task =
+                    style.as_ref().and_then(|style| style.recheck).map(|delay| {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(delay).await;
+                            this.update(cx, |this, cx| this.refresh_agent_caret(cx))
+                                .ok();
+                        })
+                    });
+                if this.agent.caret_style != style {
+                    this.agent.caret_style = style;
+                    cx.emit(Event::AgentChanged);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// The warning to draw over the caret while an agent shows, if its extension asks
+    /// for one.
+    pub fn agent_caret_style(&self) -> Option<&agent::AgentCaretStyle> {
+        self.agent.hold.shown()?;
+        self.agent.caret_style.as_ref()
+    }
+
+    /// Notes whether the terminal has focus, which the agent's views are drawn with.
+    pub fn set_agent_view_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.agent.focused != focused {
+            self.agent.focused = focused;
+            self.refresh_agent_views(cx);
+        }
+    }
+
+    /// The width bucket a view slot was last laid out with, if it was.
+    pub fn agent_view_width(&self, slot: agent::AgentViewSlot) -> Option<u32> {
+        self.agent.view_widths.get(&slot).copied()
+    }
+
+    /// Notes the width a view slot was laid out with; the views are drawn again when it
+    /// crosses into another [`agent::view_width_bucket`].
+    pub fn set_agent_view_width(
+        &mut self,
+        slot: agent::AgentViewSlot,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let bucket = agent::view_width_bucket(width);
+        if self.agent.view_widths.insert(slot, bucket) != Some(bucket) {
+            self.refresh_agent_views(cx);
+        }
+    }
+
+    /// Asks the agent's extension what a click on a node or menu entry of the view in
+    /// `slot` with this action id does. `None` when no agent runs or nothing should happen.
+    pub fn agent_view_action(
+        &self,
+        slot: agent::AgentViewSlot,
+        action: String,
+        cx: &App,
+    ) -> Task<Option<agent::AgentViewEffect>> {
+        match self.agent.view_context(slot) {
+            Some(context) => cx.background_spawn(agent::TerminalAgentRegistry::agent_view_action(
+                action, context,
+            )),
+            None => Task::ready(None),
+        }
     }
 
     /// Sending the next prompt takes the done mark (and its link) off.

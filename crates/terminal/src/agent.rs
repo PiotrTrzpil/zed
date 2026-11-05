@@ -13,11 +13,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use futures::future::BoxFuture;
 use gpui::SharedString;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+
+mod caret;
+mod view;
+
+pub use caret::*;
+pub use view::*;
 
 /// How often a running agent's title is read again. Agents title a conversation during
 /// its first turn and may rename it later, without a change of status to notice.
@@ -26,6 +32,13 @@ pub(crate) const TITLE_REFRESH: Duration = Duration::from_secs(1);
 /// How long a step down from busy must hold before it shows. Agents redraw between
 /// steps of a turn, and a frame without the spinner should not flash the tab idle.
 pub(crate) const IDLE_HOLD: Duration = Duration::from_millis(300);
+
+/// How often a shown agent's conversation and icon are read again without output, for
+/// facts that change with time alone (a prompt cache going cold).
+/// The most of one project file passed to an extension; settings files are a few KiB.
+const PROJECT_FILE_MAX_BYTES: u64 = 256 * 1024;
+
+pub(crate) const QUIET_REFRESH: Duration = Duration::from_secs(10);
 
 fn intern_str(value: &str) -> &'static str {
     static INTERNED: LazyLock<RwLock<HashSet<&'static str>>> =
@@ -188,13 +201,17 @@ pub struct AgentBadgeStyle {
     pub label: SharedString,
 }
 
-/// Corner position for an overlay on a terminal tab's agent icon.
+/// Where an overlay sits on a terminal tab's agent icon: a corner, or the middle of an edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentIconOverlayPosition {
     TopLeft,
     TopRight,
     BottomLeft,
     BottomRight,
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
 /// The visual shape of an overlay on a terminal tab's agent icon.
@@ -236,6 +253,43 @@ pub struct TerminalAgentDescriptor {
     pub commands: Vec<String>,
     pub icon: Option<AgentIconSource>,
     pub launches: Vec<AgentLaunch>,
+    /// Files the agent reads from its working directory, passed to its conversation reads.
+    pub project_files: Vec<String>,
+}
+
+/// A file the agent reads from its working directory, with its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentFile {
+    /// Relative to the working directory, as the manifest lists it.
+    pub path: String,
+    pub content: String,
+}
+
+/// Reads those of `names` (relative paths without `..`) that exist under `cwd` as text,
+/// skipping any that are too large to be settings.
+pub fn read_project_files(cwd: &Path, names: &[String]) -> Vec<AgentFile> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let relative = Path::new(name);
+            let inside = relative
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)));
+            if !inside {
+                return None;
+            }
+            let path = cwd.join(relative);
+            let metadata = std::fs::metadata(&path).ok()?;
+            if !metadata.is_file() || metadata.len() > PROJECT_FILE_MAX_BYTES {
+                return None;
+            }
+            let content = std::fs::read_to_string(&path).ok()?;
+            Some(AgentFile {
+                path: name.clone(),
+                content,
+            })
+        })
+        .collect()
 }
 
 /// A command an extension offers for starting its agent in a new terminal.
@@ -276,7 +330,17 @@ impl TerminalAgentDescriptor {
                     !launch.name.trim().is_empty() && !launch.command.trim().is_empty()
                 })
                 .collect(),
+            project_files: Vec::new(),
         }
+    }
+
+    pub fn with_project_files(mut self, project_files: Vec<String>) -> Self {
+        self.project_files = project_files
+            .into_iter()
+            .map(|path| path.trim().to_owned())
+            .filter(|path| !path.is_empty())
+            .collect();
+        self
     }
 }
 
@@ -307,6 +371,7 @@ pub trait TerminalAgentExtensionProvider: Send + Sync + 'static {
         &self,
         kind: AgentKind,
         pid: u32,
+        project_files: Vec<AgentFile>,
     ) -> BoxFuture<'static, Option<Conversation>>;
 
     fn agent_handoff(&self, kind: AgentKind, pid: u32) -> BoxFuture<'static, Option<String>>;
@@ -318,7 +383,25 @@ pub trait TerminalAgentExtensionProvider: Send + Sync + 'static {
         status_label: Option<String>,
         badges: Vec<String>,
         done: bool,
+        pid: Option<u32>,
     ) -> BoxFuture<'static, Option<AgentIconStyle>>;
+
+    fn render_agent_view(
+        &self,
+        slot: AgentViewSlot,
+        context: AgentViewContext,
+    ) -> BoxFuture<'static, Option<Vec<RawAgentViewNode>>>;
+
+    fn agent_view_action(
+        &self,
+        action: String,
+        context: AgentViewContext,
+    ) -> BoxFuture<'static, Option<AgentViewEffect>>;
+
+    fn style_agent_caret(
+        &self,
+        context: AgentViewContext,
+    ) -> BoxFuture<'static, Option<RawAgentCaretStyle>>;
 }
 
 struct RegisteredTerminalAgentExtension {
@@ -409,6 +492,25 @@ impl TerminalAgentRegistry {
     }
 
     /// Every agent launch command from the loaded extensions, in the order they registered.
+    /// The files every extension declaring `kind` wants from the agent's working directory.
+    pub fn project_files(kind: AgentKind) -> Vec<String> {
+        let state = TERMINAL_AGENT_REGISTRY.read();
+        let mut files: Vec<String> = Vec::new();
+        for descriptor in state
+            .extensions
+            .iter()
+            .flat_map(|extension| &extension.descriptors)
+            .filter(|descriptor| descriptor.kind == kind)
+        {
+            for file in &descriptor.project_files {
+                if !files.contains(file) {
+                    files.push(file.clone());
+                }
+            }
+        }
+        files
+    }
+
     pub fn launches() -> Vec<AgentLaunch> {
         let state = TERMINAL_AGENT_REGISTRY.read();
         state
@@ -464,9 +566,16 @@ impl TerminalAgentRegistry {
         None
     }
 
-    pub async fn agent_conversation(kind: AgentKind, pid: u32) -> Option<Conversation> {
+    pub async fn agent_conversation(
+        kind: AgentKind,
+        pid: u32,
+        project_files: Vec<AgentFile>,
+    ) -> Option<Conversation> {
         for provider in Self::providers() {
-            if let Some(conversation) = provider.agent_conversation(kind, pid).await {
+            if let Some(conversation) = provider
+                .agent_conversation(kind, pid, project_files.clone())
+                .await
+            {
                 return Some(conversation);
             }
         }
@@ -489,13 +598,60 @@ impl TerminalAgentRegistry {
         status_label: Option<String>,
         badges: Vec<String>,
         done: bool,
+        pid: Option<u32>,
     ) -> Option<AgentIconStyle> {
         for provider in Self::providers() {
             if let Some(style) = provider
-                .style_agent_icon(kind, status, status_label.clone(), badges.clone(), done)
+                .style_agent_icon(
+                    kind,
+                    status,
+                    status_label.clone(),
+                    badges.clone(),
+                    done,
+                    pid,
+                )
                 .await
             {
                 return Some(style);
+            }
+        }
+        None
+    }
+
+    /// The first view an extension draws for this slot, as it returned it.
+    pub async fn render_agent_view(
+        slot: AgentViewSlot,
+        context: AgentViewContext,
+    ) -> Option<Vec<RawAgentViewNode>> {
+        for provider in Self::providers() {
+            if let Some(view) = provider.render_agent_view(slot, context.clone()).await {
+                return Some(view);
+            }
+        }
+        None
+    }
+
+    /// The first caret warning an extension asks for, as it returned it.
+    pub async fn style_agent_caret(context: AgentViewContext) -> Option<RawAgentCaretStyle> {
+        for provider in Self::providers() {
+            if let Some(style) = provider.style_agent_caret(context.clone()).await {
+                return Some(style);
+            }
+        }
+        None
+    }
+
+    /// What to do after a click on a view node or menu entry with this action id.
+    pub async fn agent_view_action(
+        action: String,
+        context: AgentViewContext,
+    ) -> Option<AgentViewEffect> {
+        for provider in Self::providers() {
+            if let Some(effect) = provider
+                .agent_view_action(action.clone(), context.clone())
+                .await
+            {
+                return Some(effect);
             }
         }
         None
@@ -600,6 +756,8 @@ pub struct AgentInfo {
     pub manifest_icon: Option<AgentIconSource>,
     /// Optional custom icon/overlay/badge style computed by a WASM extension.
     pub icon_style: Option<AgentIconStyle>,
+    /// Views an extension draws in place of the built-in UI, by slot.
+    pub views: HashMap<AgentViewSlot, Arc<[AgentViewNode]>>,
 }
 
 /// Per-terminal agent state: the status on show, the scan that updates it, and the
@@ -628,6 +786,20 @@ pub(crate) struct AgentTracker {
     pub(crate) badges_task: Option<gpui::Task<()>>,
     pub(crate) icon_style: Option<AgentIconStyle>,
     pub(crate) style_task: Option<gpui::Task<()>>,
+    /// Re-reads the conversation and icon every [`QUIET_REFRESH`] while an agent shows.
+    pub(crate) quiet_refresh_task: Option<gpui::Task<()>>,
+    /// Sanitized views by slot, drawn again with the icon style.
+    pub(crate) views: HashMap<AgentViewSlot, Arc<[AgentViewNode]>>,
+    pub(crate) views_task: Option<gpui::Task<()>>,
+    /// Each laid-out slot's width bucket, from [`view_width_bucket`].
+    pub(crate) view_widths: HashMap<AgentViewSlot, u32>,
+    /// Whether the terminal has focus, for the views' context.
+    pub(crate) focused: bool,
+    /// The sanitized warning drawn over the caret, read with the views.
+    pub(crate) caret_style: Option<AgentCaretStyle>,
+    pub(crate) caret_task: Option<gpui::Task<()>>,
+    /// Asks for the caret style again after its `recheck`.
+    pub(crate) caret_recheck_task: Option<gpui::Task<()>>,
 }
 
 impl AgentTracker {
@@ -643,7 +815,42 @@ impl AgentTracker {
             badges: self.shown_badges(),
             manifest_icon: TerminalAgentRegistry::manifest_icon(status.kind),
             icon_style: self.icon_style.clone(),
+            views: self.views.clone(),
         })
+    }
+
+    /// What the agent's extension is told when it draws `slot` or handles a click in it.
+    pub(crate) fn view_context(&self, slot: AgentViewSlot) -> Option<AgentViewContext> {
+        let status = self.hold.shown()?;
+        let badges = self.shown_badges();
+        Some(AgentViewContext {
+            kind: status.kind,
+            pid: self.pid,
+            status,
+            status_label: self.status_label.as_ref().map(|label| label.to_string()),
+            badges: badges.names,
+            done: badges.done,
+            active: self.focused,
+            width_px: self
+                .view_widths
+                .get(&slot)
+                .copied()
+                .unwrap_or_else(unmeasured_view_width),
+        })
+    }
+
+    /// Drops the views and the caret style, any read of them in flight and the caret's
+    /// recheck.
+    pub(crate) fn clear_views(&mut self) {
+        self.views.clear();
+        self.views_task = None;
+        self.clear_caret();
+    }
+
+    pub(crate) fn clear_caret(&mut self) {
+        self.caret_style = None;
+        self.caret_task = None;
+        self.caret_recheck_task = None;
     }
 
     pub(crate) fn base_badges(&self) -> AgentBadges {
@@ -793,6 +1000,7 @@ mod tests {
             &self,
             _: AgentKind,
             _: u32,
+            _: Vec<AgentFile>,
         ) -> BoxFuture<'static, Option<Conversation>> {
             Box::pin(async { None })
         }
@@ -808,7 +1016,31 @@ mod tests {
             _: Option<String>,
             _: Vec<String>,
             _: bool,
+            _: Option<u32>,
         ) -> BoxFuture<'static, Option<AgentIconStyle>> {
+            Box::pin(async { None })
+        }
+
+        fn render_agent_view(
+            &self,
+            _: AgentViewSlot,
+            _: AgentViewContext,
+        ) -> BoxFuture<'static, Option<Vec<RawAgentViewNode>>> {
+            Box::pin(async { None })
+        }
+
+        fn agent_view_action(
+            &self,
+            _: String,
+            _: AgentViewContext,
+        ) -> BoxFuture<'static, Option<AgentViewEffect>> {
+            Box::pin(async { None })
+        }
+
+        fn style_agent_caret(
+            &self,
+            _: AgentViewContext,
+        ) -> BoxFuture<'static, Option<RawAgentCaretStyle>> {
             Box::pin(async { None })
         }
     }

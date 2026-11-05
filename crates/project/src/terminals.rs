@@ -791,6 +791,7 @@ impl extension::ExtensionTerminalAgentProxy for TerminalAgentRegistryProxy {
                     icon,
                     launches,
                 )
+                .with_project_files(entry.project_files)
             })
             .collect();
         let provider = Arc::new(ExtensionTerminalAgentAdapter {
@@ -874,12 +875,20 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
         &self,
         kind: terminal::agent::AgentKind,
         pid: u32,
+        project_files: Vec<terminal::agent::AgentFile>,
     ) -> futures::future::BoxFuture<'static, Option<terminal::agent::Conversation>> {
         let extension = self.extension.clone();
         let agent_id = kind.id().to_owned();
+        let project_files = project_files
+            .into_iter()
+            .map(|file| extension::TerminalAgentFile {
+                path: file.path,
+                content: file.content,
+            })
+            .collect();
         async move {
             let conversation = extension
-                .terminal_agent_conversation(agent_id, pid)
+                .terminal_agent_conversation(agent_id, pid, project_files)
                 .await
                 .ok()??;
             Some(terminal::agent::Conversation {
@@ -950,6 +959,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
         status_label: Option<String>,
         badges: Vec<String>,
         done: bool,
+        pid: Option<u32>,
     ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentIconStyle>> {
         let extension = self.extension.clone();
         let extension_dir = self.extension_dir.clone();
@@ -968,6 +978,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
             },
             badges,
             done,
+            pid,
         };
         async move {
             let style = extension.style_terminal_agent_icon(context).await.ok()??;
@@ -982,20 +993,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 .overlays
                 .into_iter()
                 .map(|overlay| {
-                    let position = match overlay.position {
-                        extension::TerminalIconOverlayPosition::TopLeft => {
-                            terminal::agent::AgentIconOverlayPosition::TopLeft
-                        }
-                        extension::TerminalIconOverlayPosition::TopRight => {
-                            terminal::agent::AgentIconOverlayPosition::TopRight
-                        }
-                        extension::TerminalIconOverlayPosition::BottomLeft => {
-                            terminal::agent::AgentIconOverlayPosition::BottomLeft
-                        }
-                        extension::TerminalIconOverlayPosition::BottomRight => {
-                            terminal::agent::AgentIconOverlayPosition::BottomRight
-                        }
-                    };
+                    let position = agent_overlay_position(overlay.position);
                     let kind = match overlay.kind {
                         extension::TerminalIconOverlayKind::Dot(size) => {
                             terminal::agent::AgentIconOverlayKind::Dot(size)
@@ -1049,6 +1047,265 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
             })
         }
         .boxed()
+    }
+
+    fn render_agent_view(
+        &self,
+        slot: terminal::agent::AgentViewSlot,
+        context: terminal::agent::AgentViewContext,
+    ) -> futures::future::BoxFuture<'static, Option<Vec<terminal::agent::RawAgentViewNode>>> {
+        let extension = self.extension.clone();
+        let extension_dir = self.extension_dir.clone();
+        let slot = extension_view_slot(slot);
+        let context = extension_view_context(context);
+        async move {
+            let nodes = extension
+                .render_terminal_view(slot, context)
+                .await
+                .log_err()??;
+            Some(
+                nodes
+                    .into_iter()
+                    .map(|node| terminal::agent::RawAgentViewNode {
+                        parent: node.parent,
+                        kind: agent_view_kind(node.kind, &extension_dir),
+                        color: node.color,
+                        tooltip: node.tooltip,
+                        tooltip_view: node.tooltip_view.map(agent_view_slot),
+                        action: node.action,
+                        pulse_ms: node.pulse_ms,
+                    })
+                    .collect(),
+            )
+        }
+        .boxed()
+    }
+
+    fn style_agent_caret(
+        &self,
+        context: terminal::agent::AgentViewContext,
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::RawAgentCaretStyle>> {
+        let extension = self.extension.clone();
+        let extension_dir = self.extension_dir.clone();
+        let context = extension_view_context(context);
+        async move {
+            let style = extension.style_terminal_caret(context).await.log_err()??;
+            Some(terminal::agent::RawAgentCaretStyle {
+                color: style.color,
+                gradient_to: style.gradient_to,
+                pulse_ms: style.pulse_ms,
+                motion: style
+                    .motion
+                    .map(|motion| terminal::agent::AgentCaretMotion {
+                        distance_px: motion.distance_px,
+                        rotate_deg: motion.rotate_deg,
+                        period_ms: motion.period_ms,
+                    }),
+                marks: style
+                    .marks
+                    .into_iter()
+                    .filter(|mark| !mark.icon.trim().is_empty())
+                    .map(|mark| terminal::agent::RawAgentCaretMark {
+                        icon: terminal::agent::AgentIconSource::from_extension_str(
+                            &mark.icon,
+                            &extension_dir,
+                        ),
+                        color: mark.color,
+                        position: agent_overlay_position(mark.position),
+                        pulse_ms: mark.pulse_ms,
+                    })
+                    .collect(),
+                tooltip: style.tooltip,
+                recheck_ms: style.recheck_ms,
+            })
+        }
+        .boxed()
+    }
+
+    fn agent_view_action(
+        &self,
+        action: String,
+        context: terminal::agent::AgentViewContext,
+    ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentViewEffect>> {
+        let extension = self.extension.clone();
+        let extension_dir = self.extension_dir.clone();
+        let context = extension_view_context(context);
+        async move {
+            let effect = extension
+                .terminal_view_action(action, context)
+                .await
+                .log_err()??;
+            Some(match effect {
+                extension::TerminalViewEffect::TypeText(text) => {
+                    terminal::agent::AgentViewEffect::TypeText(text)
+                }
+                extension::TerminalViewEffect::SendLine(text) => {
+                    terminal::agent::AgentViewEffect::SendLine(text)
+                }
+                extension::TerminalViewEffect::OpenLink(link) => {
+                    terminal::agent::AgentViewEffect::OpenLink(link)
+                }
+                extension::TerminalViewEffect::Copy(text) => {
+                    terminal::agent::AgentViewEffect::Copy(text)
+                }
+                extension::TerminalViewEffect::Menu(items) => {
+                    terminal::agent::AgentViewEffect::Menu(
+                        items
+                            .into_iter()
+                            .filter(|item| !item.action.trim().is_empty())
+                            .map(|item| terminal::agent::AgentMenuItem {
+                                label: item.label.into(),
+                                icon: item
+                                    .icon
+                                    .as_deref()
+                                    .filter(|icon| !icon.trim().is_empty())
+                                    .map(|icon| {
+                                        terminal::agent::AgentIconSource::from_extension_str(
+                                            icon,
+                                            &extension_dir,
+                                        )
+                                    }),
+                                action: item.action.into(),
+                                separator_before: item.separator_before,
+                            })
+                            .collect(),
+                    )
+                }
+                extension::TerminalViewEffect::Refresh => terminal::agent::AgentViewEffect::Refresh,
+            })
+        }
+        .boxed()
+    }
+}
+
+fn extension_view_context(
+    context: terminal::agent::AgentViewContext,
+) -> extension::TerminalViewContext {
+    let presence = match context.status.presence {
+        terminal::agent::AgentPresence::Empty => extension::TerminalAgentPresence::Empty,
+        terminal::agent::AgentPresence::Idle => extension::TerminalAgentPresence::Idle,
+        terminal::agent::AgentPresence::Busy => extension::TerminalAgentPresence::Busy,
+    };
+    extension::TerminalViewContext {
+        agent_id: context.kind.id().to_owned(),
+        pid: context.pid,
+        status: extension::TerminalAgentStatus {
+            presence,
+            background: context.status.background,
+            loops: context.status.loops,
+            status_label: context.status_label,
+        },
+        badges: context.badges,
+        done: context.done,
+        active: context.active,
+        width_px: context.width_px,
+    }
+}
+
+fn extension_view_slot(slot: terminal::agent::AgentViewSlot) -> extension::TerminalViewSlot {
+    match slot {
+        terminal::agent::AgentViewSlot::Tab => extension::TerminalViewSlot::Tab,
+        terminal::agent::AgentViewSlot::Header => extension::TerminalViewSlot::Header,
+        terminal::agent::AgentViewSlot::Peek => extension::TerminalViewSlot::Peek,
+        terminal::agent::AgentViewSlot::HeaderPeek => extension::TerminalViewSlot::HeaderPeek,
+    }
+}
+
+fn agent_view_slot(slot: extension::TerminalViewSlot) -> terminal::agent::AgentViewSlot {
+    match slot {
+        extension::TerminalViewSlot::Tab => terminal::agent::AgentViewSlot::Tab,
+        extension::TerminalViewSlot::Header => terminal::agent::AgentViewSlot::Header,
+        extension::TerminalViewSlot::Peek => terminal::agent::AgentViewSlot::Peek,
+        extension::TerminalViewSlot::HeaderPeek => terminal::agent::AgentViewSlot::HeaderPeek,
+    }
+}
+
+fn agent_view_kind(
+    kind: extension::TerminalViewKind,
+    extension_dir: &std::path::Path,
+) -> terminal::agent::AgentViewKind {
+    let layout = |layout: extension::TerminalViewLayout| terminal::agent::AgentViewLayout {
+        gap: layout.gap,
+        align: match layout.align {
+            extension::TerminalViewAlign::Start => terminal::agent::AgentViewAlign::Start,
+            extension::TerminalViewAlign::Center => terminal::agent::AgentViewAlign::Center,
+            extension::TerminalViewAlign::End => terminal::agent::AgentViewAlign::End,
+            extension::TerminalViewAlign::Between => terminal::agent::AgentViewAlign::Between,
+        },
+        wrap: layout.wrap,
+    };
+    match kind {
+        extension::TerminalViewKind::Row(row) => terminal::agent::AgentViewKind::Row(layout(row)),
+        extension::TerminalViewKind::Column(column) => {
+            terminal::agent::AgentViewKind::Column(layout(column))
+        }
+        extension::TerminalViewKind::Text(text) => {
+            terminal::agent::AgentViewKind::Text(terminal::agent::AgentViewText {
+                text: text.text.into(),
+                size: match text.size {
+                    extension::TerminalViewTextSize::XSmall => {
+                        terminal::agent::AgentViewTextSize::XSmall
+                    }
+                    extension::TerminalViewTextSize::Small => {
+                        terminal::agent::AgentViewTextSize::Small
+                    }
+                    extension::TerminalViewTextSize::Default => {
+                        terminal::agent::AgentViewTextSize::Default
+                    }
+                },
+                bold: text.bold,
+                truncate: text.truncate,
+            })
+        }
+        extension::TerminalViewKind::Icon(icon) => terminal::agent::AgentViewKind::Icon(
+            terminal::agent::AgentIconSource::from_extension_str(&icon, extension_dir),
+        ),
+        extension::TerminalViewKind::Pill(text) => {
+            terminal::agent::AgentViewKind::Pill(text.into())
+        }
+        extension::TerminalViewKind::Dot(size) => terminal::agent::AgentViewKind::Dot(size),
+        extension::TerminalViewKind::Meter(percent) => {
+            terminal::agent::AgentViewKind::Meter(percent)
+        }
+        extension::TerminalViewKind::Spinner(size) => terminal::agent::AgentViewKind::Spinner(size),
+        extension::TerminalViewKind::Divider => terminal::agent::AgentViewKind::Divider,
+        extension::TerminalViewKind::Ring { percent, size } => {
+            terminal::agent::AgentViewKind::Ring { percent, size }
+        }
+        extension::TerminalViewKind::Overlay(position) => {
+            terminal::agent::AgentViewKind::Overlay(agent_overlay_position(position))
+        }
+    }
+}
+
+fn agent_overlay_position(
+    position: extension::TerminalIconOverlayPosition,
+) -> terminal::agent::AgentIconOverlayPosition {
+    match position {
+        extension::TerminalIconOverlayPosition::TopLeft => {
+            terminal::agent::AgentIconOverlayPosition::TopLeft
+        }
+        extension::TerminalIconOverlayPosition::TopRight => {
+            terminal::agent::AgentIconOverlayPosition::TopRight
+        }
+        extension::TerminalIconOverlayPosition::BottomLeft => {
+            terminal::agent::AgentIconOverlayPosition::BottomLeft
+        }
+        extension::TerminalIconOverlayPosition::BottomRight => {
+            terminal::agent::AgentIconOverlayPosition::BottomRight
+        }
+        extension::TerminalIconOverlayPosition::Top => {
+            terminal::agent::AgentIconOverlayPosition::Top
+        }
+        extension::TerminalIconOverlayPosition::Right => {
+            terminal::agent::AgentIconOverlayPosition::Right
+        }
+        extension::TerminalIconOverlayPosition::Bottom => {
+            terminal::agent::AgentIconOverlayPosition::Bottom
+        }
+        extension::TerminalIconOverlayPosition::Left => {
+            terminal::agent::AgentIconOverlayPosition::Left
+        }
     }
 }
 

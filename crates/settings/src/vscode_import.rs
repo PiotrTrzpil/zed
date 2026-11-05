@@ -984,6 +984,7 @@ impl VsCodeSettings {
             toolbar: None,
             tab_bar: None,
             agent_ready_bell: None,
+            agent_caret_warning: None,
             header: None,
             templates: None,
             show_count_badge: None,

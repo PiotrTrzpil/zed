@@ -340,6 +340,11 @@ pub struct TerminalAgentManifestEntry {
     /// at its own absolute path, and the extension sees the home directory as `$HOME`.
     #[serde(default)]
     pub read_dirs: Vec<String>,
+    /// Files the agent reads from its working directory, relative to it (e.g.
+    /// ".claude/settings.json"). Zed reads those that exist and passes their text to
+    /// `terminal_agent_conversation`, so the extension needs no mount of the project.
+    #[serde(default)]
+    pub project_files: Vec<String>,
     /// Ways to start the agent, offered in the terminal panel's "New…" menu.
     #[serde(default)]
     pub launch: Vec<TerminalAgentLaunch>,

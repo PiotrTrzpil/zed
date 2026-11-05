@@ -71,13 +71,17 @@ pub struct TerminalBadgeStyle {
     pub label: String,
 }
 
-/// Corner position for an overlay on a terminal tab's agent icon.
+/// Where an overlay sits on a terminal tab's agent icon: a corner, or the middle of an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalIconOverlayPosition {
     TopLeft,
     TopRight,
     BottomLeft,
     BottomRight,
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
 /// The visual shape of an overlay on a terminal tab's agent icon.
@@ -112,6 +116,16 @@ pub struct TerminalIconOverlay {
     pub stop_pulse_when_active: bool,
 }
 
+/// A file the agent reads from its working directory, as the manifest's `project_files`
+/// names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalAgentFile {
+    /// The path relative to the working directory, as listed in `project_files`.
+    pub path: String,
+    /// The file's text.
+    pub content: String,
+}
+
 /// Input state passed to an extension when styling a terminal tab's agent icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalAgentIconContext {
@@ -123,6 +137,8 @@ pub struct TerminalAgentIconContext {
     pub badges: Vec<String>,
     /// Whether the agent marked its current task as done.
     pub done: bool,
+    /// The agent's process id, for reading its session files; `None` for remote terminals.
+    pub pid: Option<u32>,
 }
 
 /// Custom visual style for a terminal tab's agent icon, status overlays, and badges.
@@ -138,4 +154,194 @@ pub struct TerminalIconStyle {
     pub done: Option<bool>,
     /// Optional override for the clickable file path or URL button on the tab.
     pub link: Option<String>,
+}
+
+/// Where in the terminal UI an extension-drawn view goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TerminalViewSlot {
+    /// The tab itself, in place of the agent icon, its overlays and the title.
+    Tab,
+    /// The strip above the terminal content.
+    Header,
+    /// The tab's hover peek, in place of the title, details and badges layout.
+    Peek,
+    /// A card shown on hovering a header node whose `tooltip_view` names it.
+    HeaderPeek,
+}
+
+/// How a row or column lines up its children along its main axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalViewAlign {
+    Start,
+    Center,
+    End,
+    /// Space spread between the children.
+    Between,
+}
+
+/// Layout of a row or column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalViewLayout {
+    /// Gap between children in pixels.
+    pub gap: u8,
+    pub align: TerminalViewAlign,
+    /// Whether children wrap onto more lines when they do not fit.
+    pub wrap: bool,
+}
+
+/// Text size, relative to the UI font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalViewTextSize {
+    XSmall,
+    Small,
+    Default,
+}
+
+/// A run of text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalViewText {
+    pub text: String,
+    pub size: TerminalViewTextSize,
+    pub bold: bool,
+    /// Whether to cut the text with an ellipsis when it does not fit.
+    pub truncate: bool,
+}
+
+/// What one node in a view draws.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerminalViewKind {
+    /// A horizontal box of the node's children.
+    Row(TerminalViewLayout),
+    /// A vertical box of the node's children.
+    Column(TerminalViewLayout),
+    Text(TerminalViewText),
+    /// An icon (built-in name or SVG path relative to the extension root).
+    Icon(String),
+    /// A rounded pill with a short label.
+    Pill(String),
+    /// A circular dot with the given diameter in pixels.
+    Dot(f32),
+    /// A meter filled to this percentage (0 to 100).
+    Meter(u8),
+    /// A rotating spinner ring with the given diameter in pixels.
+    Spinner(f32),
+    /// A thin separator line across the parent's cross axis.
+    Divider,
+    /// Draws the node's children on this corner of its parent instead of in its flow.
+    Overlay(TerminalIconOverlayPosition),
+    /// A ring around the node's children, filled to `percent` (0 to 100), `size` pixels across.
+    Ring {
+        percent: u8,
+        size: f32,
+    },
+}
+
+/// One node of a view: a flat list where each node names its parent by index, and a
+/// parent comes before its children.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalViewNode {
+    /// Index of the parent node in the list; `None` for a root.
+    pub parent: Option<u32>,
+    pub kind: TerminalViewKind,
+    /// Color name or hex; `None` for the default.
+    pub color: Option<String>,
+    /// Text shown on hover.
+    pub tooltip: Option<String>,
+    /// A view shown as a card on hover, in place of `tooltip`, which shows while that slot
+    /// has no view.
+    pub tooltip_view: Option<TerminalViewSlot>,
+    /// Action id handed back to `terminal_view_action` when the node is clicked.
+    pub action: Option<String>,
+    /// Optional pulse animation period in milliseconds.
+    pub pulse_ms: Option<u32>,
+}
+
+/// One entry of a menu opened by a view action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalMenuItem {
+    pub label: String,
+    /// An icon (built-in name or SVG path relative to the extension root).
+    pub icon: Option<String>,
+    /// Action id handed back to `terminal_view_action` when the entry is picked.
+    pub action: String,
+    /// Whether to draw a separator above the entry.
+    pub separator_before: bool,
+}
+
+/// What Zed does after a view action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalViewEffect {
+    /// Types the text into the terminal, without Enter.
+    TypeText(String),
+    /// Types the text into the terminal and presses Enter.
+    SendLine(String),
+    /// Opens a file path or URL.
+    OpenLink(String),
+    /// Copies the text to the clipboard.
+    Copy(String),
+    /// Opens a menu at the clicked node.
+    Menu(Vec<TerminalMenuItem>),
+    /// Renders the terminal's views again.
+    Refresh,
+}
+
+/// Input state passed to an extension when rendering a view or handling its action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalViewContext {
+    /// The identifier of the detected agent.
+    pub agent_id: String,
+    /// The agent's process id, for reading its session files; `None` for remote terminals.
+    pub pid: Option<u32>,
+    /// The current status of the agent.
+    pub status: TerminalAgentStatus,
+    /// Names of badges pinned on the terminal.
+    pub badges: Vec<String>,
+    /// Whether the agent marked its current task as done.
+    pub done: bool,
+    /// Whether the terminal's tab is focused.
+    pub active: bool,
+    /// Width the slot has in pixels, rounded down to a size bucket.
+    pub width_px: u32,
+}
+
+/// Shake or tremble of the caret warning block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerminalCaretMotion {
+    /// Largest sideways offset in pixels (vertical is two thirds of it).
+    pub distance_px: f32,
+    /// Largest rotation in degrees.
+    pub rotate_deg: f32,
+    /// One back-and-forth in milliseconds.
+    pub period_ms: u32,
+}
+
+/// An icon drawn on a corner of the caret warning block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalCaretMark {
+    /// Built-in icon name or SVG path relative to the extension root.
+    pub icon: String,
+    /// Color name or hex; `None` for the default.
+    pub color: Option<String>,
+    pub position: TerminalIconOverlayPosition,
+    /// Optional pulse animation period in milliseconds.
+    pub pulse_ms: Option<u32>,
+}
+
+/// A block drawn over the terminal's caret to warn about the agent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalCaretStyle {
+    /// Fill of the block (color name or hex).
+    pub color: String,
+    /// Second color for a top-to-bottom gradient; `None` for a flat fill.
+    pub gradient_to: Option<String>,
+    /// Brightness pulse period in milliseconds; `None` for steady.
+    pub pulse_ms: Option<u32>,
+    /// Shake or tremble; `None` for still.
+    pub motion: Option<TerminalCaretMotion>,
+    /// Icons on the block's corners.
+    pub marks: Vec<TerminalCaretMark>,
+    /// Text shown when hovering the block.
+    pub tooltip: Option<String>,
+    /// Asks for the style again after this many milliseconds even when nothing else changed.
+    pub recheck_ms: Option<u32>,
 }

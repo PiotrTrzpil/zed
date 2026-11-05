@@ -38,9 +38,11 @@ pub use latest::{
     },
     zed::extension::slash_command::{SlashCommandArgumentCompletion, SlashCommandOutput},
     zed::extension::terminal_agent::{
-        TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentPresence,
-        TerminalAgentStatus, TerminalBadgeStyle, TerminalIconOverlay, TerminalIconOverlayKind,
-        TerminalIconOverlayPosition, TerminalIconStyle,
+        TerminalAgentConversation, TerminalAgentFile, TerminalAgentIconContext,
+        TerminalAgentPresence, TerminalAgentStatus, TerminalBadgeStyle, TerminalCaretStyle,
+        TerminalIconOverlay, TerminalIconOverlayKind, TerminalIconOverlayPosition,
+        TerminalIconStyle, TerminalViewContext, TerminalViewEffect, TerminalViewNode,
+        TerminalViewSlot,
     },
 };
 pub use since_v0_0_4::LanguageServerConfig;
@@ -1324,10 +1326,11 @@ impl Extension {
         store: &mut Store<WasmState>,
         agent_id: &str,
         pid: u32,
+        project_files: &[TerminalAgentFile],
     ) -> wasmtime::Result<Option<TerminalAgentConversation>> {
         match self {
             Extension::V0_8_0(ext) => {
-                ext.call_terminal_agent_conversation(store, agent_id, pid)
+                ext.call_terminal_agent_conversation(store, agent_id, pid, project_files)
                     .await
             }
             Extension::V0_6_0(_)
@@ -1369,6 +1372,65 @@ impl Extension {
     ) -> wasmtime::Result<Option<TerminalIconStyle>> {
         match self {
             Extension::V0_8_0(ext) => ext.call_style_terminal_agent_icon(store, context).await,
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
+        }
+    }
+
+    pub async fn call_render_terminal_view(
+        &self,
+        store: &mut Store<WasmState>,
+        slot: TerminalViewSlot,
+        context: &TerminalViewContext,
+    ) -> wasmtime::Result<Option<Vec<TerminalViewNode>>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_render_terminal_view(store, slot, context).await,
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
+        }
+    }
+
+    pub async fn call_style_terminal_caret(
+        &self,
+        store: &mut Store<WasmState>,
+        context: &TerminalViewContext,
+    ) -> wasmtime::Result<Option<TerminalCaretStyle>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_style_terminal_caret(store, context).await,
+            Extension::V0_6_0(_)
+            | Extension::V0_5_0(_)
+            | Extension::V0_4_0(_)
+            | Extension::V0_3_0(_)
+            | Extension::V0_2_0(_)
+            | Extension::V0_1_0(_)
+            | Extension::V0_0_6(_)
+            | Extension::V0_0_4(_)
+            | Extension::V0_0_1(_) => Ok(None),
+        }
+    }
+
+    pub async fn call_terminal_view_action(
+        &self,
+        store: &mut Store<WasmState>,
+        action: &str,
+        context: &TerminalViewContext,
+    ) -> wasmtime::Result<Option<TerminalViewEffect>> {
+        match self {
+            Extension::V0_8_0(ext) => ext.call_terminal_view_action(store, action, context).await,
             Extension::V0_6_0(_)
             | Extension::V0_5_0(_)
             | Extension::V0_4_0(_)

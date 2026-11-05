@@ -2219,6 +2219,9 @@
     // finishes a turn in the terminal you used last while you are looking elsewhere. Agents in
     // other terminals stay quiet. Its tab is marked either way.
     "agent_ready_bell": false,
+    // Whether a coding agent's extension may draw a warning block over the terminal's
+    // caret, such as when the agent's prompt cache is about to run out.
+    "agent_caret_warning": true,
     // Whether terminals in the terminal panel show a bar above them with the session's
     // title, its folder, its agent, and buttons to move or hide the panel and close the
     // terminal.

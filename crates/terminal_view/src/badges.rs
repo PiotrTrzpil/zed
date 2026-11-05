@@ -4,71 +4,34 @@
 use std::str::FromStr as _;
 
 use gpui::{App, Hsla, SharedString, rgb};
-use terminal::agent::{AgentBadgeStyle, AgentIconSource};
+use terminal::agent::{AgentBadgeStyle, AgentColor, AgentIconSource};
 use theme::ActiveTheme as _;
 use ui::{Color, Icon, IconName, IconSize};
 
 /// Badge colors: Tailwind 600 on light themes, 400 on dark ones. "accent" follows the
 /// theme accent and "gray" the muted text color.
 #[derive(Clone, Copy)]
-pub(crate) enum BadgeColor {
-    Accent,
-    Muted,
-    Success,
-    Warning,
-    Info,
-    Error,
-    Hue { light: u32, dark: u32 },
-}
-
-fn parse_hex_u32(hex: &str) -> Option<u32> {
-    let hex = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
-    (hex.len() == 6).then(|| u32::from_str_radix(hex, 16).ok())?
-}
+pub(crate) struct BadgeColor(AgentColor);
 
 impl BadgeColor {
+    /// Parses a color name or hex; an unknown one is muted.
     pub(crate) fn parse(name: &str) -> Self {
-        let trimmed = name.trim();
-        if let Some((light_hex, dark_hex)) = trimmed.split_once(':')
-            && let (Some(light), Some(dark)) = (parse_hex_u32(light_hex), parse_hex_u32(dark_hex))
-        {
-            return Self::Hue { light, dark };
-        }
-        if let Some(hex) = parse_hex_u32(trimmed) {
-            return Self::Hue {
-                light: hex,
-                dark: hex,
-            };
-        }
-        let (light, dark) = match trimmed.to_lowercase().as_str() {
-            "accent" => return Self::Accent,
-            "success" | "green" => return Self::Success,
-            "warning" => return Self::Warning,
-            "info" | "blue" => return Self::Info,
-            "error" | "red" => return Self::Error,
-            "orange" => (0xea580c, 0xfb923c),
-            "sky" => (0x0284c7, 0x38bdf8),
-            "violet" => (0x7c3aed, 0xa78bfa),
-            "emerald" => (0x059669, 0x34d399),
-            "rose" => (0xe11d48, 0xfb7185),
-            "amber" => (0xd97706, 0xfbbf24),
-            "indigo" => (0x4f46e5, 0x818cf8),
-            "yellow" => (0xca8a04, 0xfacc15),
-            "teal" => (0x0d9488, 0x2dd4bf),
-            _ => return Self::Muted,
-        };
-        Self::Hue { light, dark }
+        Self(AgentColor::parse(name).unwrap_or(AgentColor::Muted))
+    }
+
+    pub(crate) fn new(color: AgentColor) -> Self {
+        Self(color)
     }
 
     pub(crate) fn to_color(self, cx: &App) -> Color {
-        match self {
-            BadgeColor::Accent => Color::Accent,
-            BadgeColor::Muted => Color::Muted,
-            BadgeColor::Success => Color::Success,
-            BadgeColor::Warning => Color::Warning,
-            BadgeColor::Info => Color::Info,
-            BadgeColor::Error => Color::Error,
-            BadgeColor::Hue { light, dark } => {
+        match self.0 {
+            AgentColor::Accent => Color::Accent,
+            AgentColor::Muted => Color::Muted,
+            AgentColor::Success => Color::Success,
+            AgentColor::Warning => Color::Warning,
+            AgentColor::Info => Color::Info,
+            AgentColor::Error => Color::Error,
+            AgentColor::Hue { light, dark } => {
                 let hex = if cx.theme().appearance.is_light() {
                     light
                 } else {
@@ -81,12 +44,12 @@ impl BadgeColor {
 
     pub(crate) fn to_hsla(self, cx: &App) -> Hsla {
         let status = cx.theme().status();
-        match self {
-            BadgeColor::Success => status.success,
-            BadgeColor::Warning => status.warning,
-            BadgeColor::Info => status.info,
-            BadgeColor::Error => status.error,
-            other => other.to_color(cx).color(cx),
+        match self.0 {
+            AgentColor::Success => status.success,
+            AgentColor::Warning => status.warning,
+            AgentColor::Info => status.info,
+            AgentColor::Error => status.error,
+            _ => self.to_color(cx).color(cx),
         }
     }
 }

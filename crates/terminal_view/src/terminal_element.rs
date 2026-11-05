@@ -44,6 +44,8 @@ pub struct LayoutState {
     display_offset: usize,
     hyperlink_tooltip: Option<AnyElement>,
     block_below_cursor_element: Option<AnyElement>,
+    /// The agent's warning over the caret cell, laid out at the cell.
+    caret_warning_element: Option<AnyElement>,
     base_text_style: TextStyle,
     content_mode: ContentMode,
 }
@@ -1485,11 +1487,12 @@ impl Element for TerminalElement {
                     cursor_text.width.max(dimensions.cell_width())
                 };
 
-                let ime_cursor_bounds = TerminalElement::cursor_position(cursor_point, dimensions)
-                    .map(|cursor_position| Bounds {
-                        origin: cursor_position,
-                        size: size(cursor_width.ceil(), dimensions.line_height),
-                    });
+                // Drawn even while the app hides the cursor, as agents that draw their own do.
+                let caret_position = TerminalElement::cursor_position(cursor_point, dimensions);
+                let ime_cursor_bounds = caret_position.map(|cursor_position| Bounds {
+                    origin: cursor_position,
+                    size: size(cursor_width.ceil(), dimensions.line_height),
+                });
 
                 let cursor = if let CursorShape::Hidden = cursor.shape {
                     None
@@ -1550,6 +1553,30 @@ impl Element for TerminalElement {
                     None
                 };
 
+                let caret_warning_element = caret_position
+                    .filter(|_| TerminalSettings::get_global(cx).agent_caret_warning)
+                    .and_then(|position| {
+                        let terminal = self.terminal.read(cx);
+                        let style = terminal.agent_caret_style()?;
+                        let id = format!("agent-caret-warning-{}", self.terminal.entity_id());
+                        Some((
+                            position,
+                            crate::caret_warning::render_caret_warning(style, id.into(), cx),
+                        ))
+                    })
+                    .map(|(position, mut element)| {
+                        let origin =
+                            dimensions.bounds.origin - point(px(0.), scroll_top) + position;
+                        let available_space = size(
+                            AvailableSpace::Definite(dimensions.cell_width()),
+                            AvailableSpace::Definite(dimensions.line_height()),
+                        );
+                        window.with_rem_size(rem_size, |window| {
+                            element.prepaint_as_root(origin, available_space, window, cx);
+                        });
+                        element
+                    });
+
                 LayoutState {
                     hitbox,
                     batched_text_runs,
@@ -1563,6 +1590,7 @@ impl Element for TerminalElement {
                     display_offset,
                     hyperlink_tooltip,
                     block_below_cursor_element,
+                    caret_warning_element,
                     base_text_style: text_style,
                     content_mode,
                 }
@@ -1622,6 +1650,7 @@ impl Element for TerminalElement {
             let original_cursor = layout.cursor.take();
             let hyperlink_tooltip = layout.hyperlink_tooltip.take();
             let block_below_cursor_element = layout.block_below_cursor_element.take();
+            let caret_warning_element = layout.caret_warning_element.take();
             self.interactivity.paint(
                 global_id,
                 inspector_id,
@@ -1729,6 +1758,10 @@ impl Element for TerminalElement {
                         && let Some(mut cursor) = original_cursor
                     {
                         cursor.paint(origin, window, cx);
+                    }
+
+                    if let Some(mut element) = caret_warning_element {
+                        element.paint(window, cx);
                     }
 
                     if let Some(mut element) = block_below_cursor_element {

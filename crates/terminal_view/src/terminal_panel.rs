@@ -2311,6 +2311,7 @@ mod tests {
             &self,
             _: terminal::agent::AgentKind,
             _: u32,
+            _: Vec<terminal::agent::AgentFile>,
         ) -> futures::future::BoxFuture<'static, Option<terminal::agent::Conversation>> {
             Box::pin(async { None })
         }
@@ -2330,7 +2331,33 @@ mod tests {
             _: Option<String>,
             _: Vec<String>,
             _: bool,
+            _: Option<u32>,
         ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentIconStyle>> {
+            Box::pin(async { None })
+        }
+
+        fn render_agent_view(
+            &self,
+            _: terminal::agent::AgentViewSlot,
+            _: terminal::agent::AgentViewContext,
+        ) -> futures::future::BoxFuture<'static, Option<Vec<terminal::agent::RawAgentViewNode>>>
+        {
+            Box::pin(async { None })
+        }
+
+        fn agent_view_action(
+            &self,
+            _: String,
+            _: terminal::agent::AgentViewContext,
+        ) -> futures::future::BoxFuture<'static, Option<terminal::agent::AgentViewEffect>> {
+            Box::pin(async { None })
+        }
+
+        fn style_agent_caret(
+            &self,
+            _: terminal::agent::AgentViewContext,
+        ) -> futures::future::BoxFuture<'static, Option<terminal::agent::RawAgentCaretStyle>>
+        {
             Box::pin(async { None })
         }
     }

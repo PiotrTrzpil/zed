@@ -54,6 +54,7 @@ pub struct TerminalSettings {
     pub toolbar: Toolbar,
     pub tab_bar: TabBar,
     pub agent_ready_bell: bool,
+    pub agent_caret_warning: bool,
     pub header: bool,
     pub templates: Vec<settings::TerminalTemplate>,
     pub scrollbar: ScrollbarSettings,
@@ -138,6 +139,7 @@ impl settings::Settings for TerminalSettings {
                 }
             },
             agent_ready_bell: user_content.agent_ready_bell.unwrap(),
+            agent_caret_warning: user_content.agent_caret_warning.unwrap(),
             header: user_content.header.unwrap(),
             templates: user_content.templates.unwrap(),
             scrollbar: ScrollbarSettings {

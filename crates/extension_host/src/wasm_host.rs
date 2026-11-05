@@ -9,8 +9,9 @@ use extension::{
     CodeLabel, Command, Completion, ContextServerConfiguration, DebugAdapterBinary,
     DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy, KeyValueStoreDelegate,
     ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, Symbol,
-    TerminalAgentConversation, TerminalAgentIconContext, TerminalAgentStatus, TerminalIconStyle,
-    WorktreeDelegate,
+    TerminalAgentConversation, TerminalAgentFile, TerminalAgentIconContext, TerminalAgentStatus,
+    TerminalCaretStyle, TerminalIconStyle, TerminalViewContext, TerminalViewEffect,
+    TerminalViewNode, TerminalViewSlot, WorktreeDelegate,
 };
 use fs::Fs;
 use futures::future::LocalBoxFuture;
@@ -577,11 +578,13 @@ impl extension::Extension for WasmExtension {
         &self,
         agent_id: String,
         pid: u32,
+        project_files: Vec<TerminalAgentFile>,
     ) -> Result<Option<TerminalAgentConversation>> {
         self.call(move |extension, store| {
             async move {
+                let project_files: Vec<_> = project_files.into_iter().map(Into::into).collect();
                 let conversation = extension
-                    .call_terminal_agent_conversation(store, &agent_id, pid)
+                    .call_terminal_agent_conversation(store, &agent_id, pid, &project_files)
                     .await?;
                 anyhow::Ok(conversation.map(Into::into))
             }
@@ -613,6 +616,56 @@ impl extension::Extension for WasmExtension {
                     .call_style_terminal_agent_icon(store, &context.into())
                     .await?;
                 anyhow::Ok(style.map(Into::into))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn render_terminal_view(
+        &self,
+        slot: TerminalViewSlot,
+        context: TerminalViewContext,
+    ) -> Result<Option<Vec<TerminalViewNode>>> {
+        self.call(move |extension, store| {
+            async move {
+                let nodes = extension
+                    .call_render_terminal_view(store, slot.into(), &context.into())
+                    .await?;
+                anyhow::Ok(nodes.map(|nodes| nodes.into_iter().map(Into::into).collect()))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn style_terminal_caret(
+        &self,
+        context: TerminalViewContext,
+    ) -> Result<Option<TerminalCaretStyle>> {
+        self.call(move |extension, store| {
+            async move {
+                let style = extension
+                    .call_style_terminal_caret(store, &context.into())
+                    .await?;
+                anyhow::Ok(style.map(Into::into))
+            }
+            .boxed()
+        })
+        .await?
+    }
+
+    async fn terminal_view_action(
+        &self,
+        action: String,
+        context: TerminalViewContext,
+    ) -> Result<Option<TerminalViewEffect>> {
+        self.call(move |extension, store| {
+            async move {
+                let effect = extension
+                    .call_terminal_view_action(store, &action, &context.into())
+                    .await?;
+                anyhow::Ok(effect.map(Into::into))
             }
             .boxed()
         })

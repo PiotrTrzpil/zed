@@ -68,12 +68,17 @@ interface terminal-agent {
         label: string,
     }
 
-    /// Corner position for an overlay on a terminal tab's agent icon.
+    /// Where an overlay sits on a terminal tab's agent icon: a corner, or the middle of an
+    /// edge.
     enum terminal-icon-overlay-position {
         top-left,
         top-right,
         bottom-left,
         bottom-right,
+        top,
+        right,
+        bottom,
+        left,
     }
 
     /// The visual shape of an overlay on a terminal tab's agent icon.
@@ -106,6 +111,14 @@ interface terminal-agent {
         stop-pulse-when-active: bool,
     }
 
+    /// A file the agent reads from its working directory, as the manifest's `project_files` names it.
+    record terminal-agent-file {
+        /// The path relative to the working directory, as listed in `project_files`.
+        path: string,
+        /// The file's text.
+        content: string,
+    }
+
     /// Input state passed to an extension when styling a terminal tab's agent icon.
     record terminal-agent-icon-context {
         /// The identifier of the detected agent.
@@ -116,6 +129,8 @@ interface terminal-agent {
         badges: list<string>,
         /// Whether the agent marked its current task as done.
         done: bool,
+        /// The agent's process id, for reading its session files; none for remote terminals.
+        pid: option<u32>,
     }
 
     /// Custom visual style for a terminal tab's agent icon, status overlays, and badges.
@@ -130,5 +145,190 @@ interface terminal-agent {
         done: option<bool>,
         /// Optional override for the clickable file path or URL button on the tab.
         link: option<string>,
+    }
+
+    /// Where in the terminal UI an extension-drawn view goes.
+    enum terminal-view-slot {
+        /// The tab itself, in place of the agent icon, its overlays and the title.
+        tab,
+        /// The strip above the terminal content.
+        header,
+        /// The tab's hover peek, in place of the title, details and badges layout.
+        peek,
+        /// A card shown on hovering a header node whose `tooltip-view` names it.
+        header-peek,
+    }
+
+    /// How a row or column lines up its children along its main axis.
+    enum terminal-view-align {
+        start,
+        center,
+        end,
+        /// Space spread between the children.
+        between,
+    }
+
+    /// Layout of a row or column.
+    record terminal-view-layout {
+        /// Gap between children in pixels.
+        gap: u8,
+        align: terminal-view-align,
+        /// Whether children wrap onto more lines when they do not fit.
+        wrap: bool,
+    }
+
+    /// Text size, relative to the UI font.
+    enum terminal-view-text-size {
+        xsmall,
+        small,
+        default,
+    }
+
+    /// A run of text.
+    record terminal-view-text {
+        text: string,
+        size: terminal-view-text-size,
+        bold: bool,
+        /// Whether to cut the text with an ellipsis when it does not fit.
+        truncate: bool,
+    }
+
+    /// A ring filled clockwise from the top, with the node's children centered inside it.
+    record terminal-view-ring {
+        /// How full the ring is (0 to 100).
+        percent: u8,
+        /// Diameter in pixels.
+        size: f32,
+    }
+
+    /// What one node in a view draws.
+    variant terminal-view-kind {
+        /// A horizontal box of the node's children.
+        row(terminal-view-layout),
+        /// A vertical box of the node's children.
+        column(terminal-view-layout),
+        text(terminal-view-text),
+        /// An icon (built-in name or SVG path relative to the extension root).
+        icon(string),
+        /// A rounded pill with a short label.
+        pill(string),
+        /// A circular dot with the given diameter in pixels.
+        dot(f32),
+        /// A meter filled to this percentage (0 to 100).
+        meter(u8),
+        /// A rotating spinner ring with the given diameter in pixels.
+        spinner(f32),
+        /// A thin separator line across the parent's cross axis.
+        divider,
+        /// Draws the node's children on this corner of its parent instead of in its flow.
+        overlay(terminal-icon-overlay-position),
+        /// A ring around the node's children, filled to a percentage; `color` colors the fill.
+        ring(terminal-view-ring),
+    }
+
+    /// One node of a view. A view is a flat list where each node names its parent by index,
+    /// since WIT has no recursive types; a parent comes before its children.
+    record terminal-view-node {
+        /// Index of the parent node in the list; none for a root.
+        parent: option<u32>,
+        kind: terminal-view-kind,
+        /// Color name (as in `terminal-badge-style`) or hex; none for the default.
+        color: option<string>,
+        /// Text shown on hover.
+        tooltip: option<string>,
+        /// A view shown as a card on hover, in place of `tooltip`, which shows while that
+        /// slot has no view.
+        tooltip-view: option<terminal-view-slot>,
+        /// Action id handed back to `terminal-view-action` when the node is clicked.
+        action: option<string>,
+        /// Optional pulse animation period in milliseconds.
+        pulse-ms: option<u32>,
+    }
+
+    /// One entry of a menu opened by a view action.
+    record terminal-menu-item {
+        label: string,
+        /// An icon (built-in name or SVG path relative to the extension root).
+        icon: option<string>,
+        /// Action id handed back to `terminal-view-action` when the entry is picked.
+        action: string,
+        /// Whether to draw a separator above the entry.
+        separator-before: bool,
+    }
+
+    /// What Zed does after a view action, since the extension cannot do these itself.
+    variant terminal-view-effect {
+        /// Types the text into the terminal, without Enter.
+        type-text(string),
+        /// Types the text into the terminal and presses Enter.
+        send-line(string),
+        /// Opens a file path or URL.
+        open-link(string),
+        /// Copies the text to the clipboard.
+        copy(string),
+        /// Opens a menu at the clicked node.
+        menu(list<terminal-menu-item>),
+        /// Renders the terminal's views again.
+        refresh,
+    }
+
+    /// Input state passed to an extension when rendering a view or handling its action.
+    record terminal-view-context {
+        /// The identifier of the detected agent.
+        agent-id: string,
+        /// The agent's process id, for reading its session files; none for remote terminals.
+        pid: option<u32>,
+        /// The current status of the agent.
+        status: terminal-agent-status,
+        /// Names of badges pinned on the terminal.
+        badges: list<string>,
+        /// Whether the agent marked its current task as done.
+        done: bool,
+        /// Whether the terminal's tab is focused.
+        active: bool,
+        /// Width the slot has in pixels, rounded down to a size bucket.
+        width-px: u32,
+    }
+
+    /// How the terminal's caret moves while an agent wants attention.
+    record terminal-caret-motion {
+        /// Largest sideways offset in pixels (vertical is two thirds of it).
+        distance-px: f32,
+        /// Largest rotation in degrees.
+        rotate-deg: f32,
+        /// One back-and-forth in milliseconds.
+        period-ms: u32,
+    }
+
+    /// An icon drawn on a corner of the caret block, such as a snowflake or a flame.
+    record terminal-caret-mark {
+        /// Built-in icon name or SVG path relative to the extension root.
+        icon: string,
+        /// Color name or hex; none for the default.
+        color: option<string>,
+        position: terminal-icon-overlay-position,
+        /// Optional pulse animation period in milliseconds.
+        pulse-ms: option<u32>,
+    }
+
+    /// A block drawn over the terminal's caret (where the cursor is, even while the agent
+    /// hides it) to warn about the agent, such as its prompt cache running out or its
+    /// context filling up.
+    record terminal-caret-style {
+        /// Fill of the block (color name or hex).
+        color: string,
+        /// Second color for a top-to-bottom gradient; none for a flat fill.
+        gradient-to: option<string>,
+        /// Brightness pulse period in milliseconds; none for steady.
+        pulse-ms: option<u32>,
+        /// Shake or tremble; none for still.
+        motion: option<terminal-caret-motion>,
+        /// Icons on the block's corners.
+        marks: list<terminal-caret-mark>,
+        /// Text shown when hovering the block.
+        tooltip: option<string>,
+        /// Asks for the style again after this many milliseconds even when nothing else
+        /// changed, for warnings that move with time (a cache about to expire).
+        recheck-ms: option<u32>,
     }
 }

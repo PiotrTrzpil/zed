@@ -218,6 +218,11 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: false
     pub agent_ready_bell: Option<bool>,
+    /// Whether a coding agent's extension may draw a warning block over the terminal's
+    /// caret, such as when the agent's prompt cache is about to run out.
+    ///
+    /// Default: true
+    pub agent_caret_warning: Option<bool>,
     /// Whether terminals in the terminal panel show a bar above them with the session's
     /// title, its folder, its agent, and buttons to move or hide the panel and close the
     /// terminal.
@@ -265,7 +270,7 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
         cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
         keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
         default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
-        tab_bar, agent_ready_bell, header, templates, scrollbar, minimum_contrast, show_count_badge, bell,
+        tab_bar, agent_ready_bell, agent_caret_warning, header, templates, scrollbar, minimum_contrast, show_count_badge, bell,
     },
     defaults: {},
 });

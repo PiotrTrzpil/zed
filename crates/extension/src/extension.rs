@@ -209,6 +209,7 @@ pub trait Extension: Send + Sync + 'static {
         &self,
         _agent_id: String,
         _pid: u32,
+        _project_files: Vec<TerminalAgentFile>,
     ) -> Result<Option<TerminalAgentConversation>> {
         Ok(None)
     }
@@ -221,6 +222,29 @@ pub trait Extension: Send + Sync + 'static {
         &self,
         _context: TerminalAgentIconContext,
     ) -> Result<Option<TerminalIconStyle>> {
+        Ok(None)
+    }
+
+    async fn render_terminal_view(
+        &self,
+        _slot: TerminalViewSlot,
+        _context: TerminalViewContext,
+    ) -> Result<Option<Vec<TerminalViewNode>>> {
+        Ok(None)
+    }
+
+    async fn style_terminal_caret(
+        &self,
+        _context: TerminalViewContext,
+    ) -> Result<Option<TerminalCaretStyle>> {
+        Ok(None)
+    }
+
+    async fn terminal_view_action(
+        &self,
+        _action: String,
+        _context: TerminalViewContext,
+    ) -> Result<Option<TerminalViewEffect>> {
         Ok(None)
     }
 }

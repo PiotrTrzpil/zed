@@ -1021,6 +1021,10 @@ impl From<terminal_agent::TerminalIconOverlayPosition> for extension::TerminalIc
             terminal_agent::TerminalIconOverlayPosition::TopRight => Self::TopRight,
             terminal_agent::TerminalIconOverlayPosition::BottomLeft => Self::BottomLeft,
             terminal_agent::TerminalIconOverlayPosition::BottomRight => Self::BottomRight,
+            terminal_agent::TerminalIconOverlayPosition::Top => Self::Top,
+            terminal_agent::TerminalIconOverlayPosition::Right => Self::Right,
+            terminal_agent::TerminalIconOverlayPosition::Bottom => Self::Bottom,
+            terminal_agent::TerminalIconOverlayPosition::Left => Self::Left,
         }
     }
 }
@@ -1050,6 +1054,15 @@ impl From<terminal_agent::TerminalIconOverlay> for extension::TerminalIconOverla
     }
 }
 
+impl From<extension::TerminalAgentFile> for terminal_agent::TerminalAgentFile {
+    fn from(value: extension::TerminalAgentFile) -> Self {
+        Self {
+            path: value.path,
+            content: value.content,
+        }
+    }
+}
+
 impl From<extension::TerminalAgentIconContext> for terminal_agent::TerminalAgentIconContext {
     fn from(value: extension::TerminalAgentIconContext) -> Self {
         Self {
@@ -1057,6 +1070,7 @@ impl From<extension::TerminalAgentIconContext> for terminal_agent::TerminalAgent
             status: value.status.into(),
             badges: value.badges,
             done: value.done,
+            pid: value.pid,
         }
     }
 }
@@ -1069,6 +1083,180 @@ impl From<terminal_agent::TerminalIconStyle> for extension::TerminalIconStyle {
             badges: value.badges.into_iter().map(Into::into).collect(),
             done: value.done,
             link: value.link,
+        }
+    }
+}
+
+impl From<extension::TerminalViewSlot> for terminal_agent::TerminalViewSlot {
+    fn from(value: extension::TerminalViewSlot) -> Self {
+        match value {
+            extension::TerminalViewSlot::Tab => Self::Tab,
+            extension::TerminalViewSlot::Header => Self::Header,
+            extension::TerminalViewSlot::Peek => Self::Peek,
+            extension::TerminalViewSlot::HeaderPeek => Self::HeaderPeek,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewSlot> for extension::TerminalViewSlot {
+    fn from(value: terminal_agent::TerminalViewSlot) -> Self {
+        match value {
+            terminal_agent::TerminalViewSlot::Tab => Self::Tab,
+            terminal_agent::TerminalViewSlot::Header => Self::Header,
+            terminal_agent::TerminalViewSlot::Peek => Self::Peek,
+            terminal_agent::TerminalViewSlot::HeaderPeek => Self::HeaderPeek,
+        }
+    }
+}
+
+impl From<extension::TerminalViewContext> for terminal_agent::TerminalViewContext {
+    fn from(value: extension::TerminalViewContext) -> Self {
+        Self {
+            agent_id: value.agent_id,
+            pid: value.pid,
+            status: value.status.into(),
+            badges: value.badges,
+            done: value.done,
+            active: value.active,
+            width_px: value.width_px,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewAlign> for extension::TerminalViewAlign {
+    fn from(value: terminal_agent::TerminalViewAlign) -> Self {
+        match value {
+            terminal_agent::TerminalViewAlign::Start => Self::Start,
+            terminal_agent::TerminalViewAlign::Center => Self::Center,
+            terminal_agent::TerminalViewAlign::End => Self::End,
+            terminal_agent::TerminalViewAlign::Between => Self::Between,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewLayout> for extension::TerminalViewLayout {
+    fn from(value: terminal_agent::TerminalViewLayout) -> Self {
+        Self {
+            gap: value.gap,
+            align: value.align.into(),
+            wrap: value.wrap,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewTextSize> for extension::TerminalViewTextSize {
+    fn from(value: terminal_agent::TerminalViewTextSize) -> Self {
+        match value {
+            terminal_agent::TerminalViewTextSize::Xsmall => Self::XSmall,
+            terminal_agent::TerminalViewTextSize::Small => Self::Small,
+            terminal_agent::TerminalViewTextSize::Default => Self::Default,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewText> for extension::TerminalViewText {
+    fn from(value: terminal_agent::TerminalViewText) -> Self {
+        Self {
+            text: value.text,
+            size: value.size.into(),
+            bold: value.bold,
+            truncate: value.truncate,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewKind> for extension::TerminalViewKind {
+    fn from(value: terminal_agent::TerminalViewKind) -> Self {
+        match value {
+            terminal_agent::TerminalViewKind::Row(layout) => Self::Row(layout.into()),
+            terminal_agent::TerminalViewKind::Column(layout) => Self::Column(layout.into()),
+            terminal_agent::TerminalViewKind::Text(text) => Self::Text(text.into()),
+            terminal_agent::TerminalViewKind::Icon(icon) => Self::Icon(icon),
+            terminal_agent::TerminalViewKind::Pill(text) => Self::Pill(text),
+            terminal_agent::TerminalViewKind::Dot(size) => Self::Dot(size),
+            terminal_agent::TerminalViewKind::Meter(percent) => Self::Meter(percent),
+            terminal_agent::TerminalViewKind::Spinner(size) => Self::Spinner(size),
+            terminal_agent::TerminalViewKind::Divider => Self::Divider,
+            terminal_agent::TerminalViewKind::Overlay(position) => Self::Overlay(position.into()),
+            terminal_agent::TerminalViewKind::Ring(ring) => Self::Ring {
+                percent: ring.percent,
+                size: ring.size,
+            },
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewNode> for extension::TerminalViewNode {
+    fn from(value: terminal_agent::TerminalViewNode) -> Self {
+        Self {
+            parent: value.parent,
+            kind: value.kind.into(),
+            color: value.color,
+            tooltip: value.tooltip,
+            tooltip_view: value.tooltip_view.map(Into::into),
+            action: value.action,
+            pulse_ms: value.pulse_ms,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalMenuItem> for extension::TerminalMenuItem {
+    fn from(value: terminal_agent::TerminalMenuItem) -> Self {
+        Self {
+            label: value.label,
+            icon: value.icon,
+            action: value.action,
+            separator_before: value.separator_before,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalViewEffect> for extension::TerminalViewEffect {
+    fn from(value: terminal_agent::TerminalViewEffect) -> Self {
+        match value {
+            terminal_agent::TerminalViewEffect::TypeText(text) => Self::TypeText(text),
+            terminal_agent::TerminalViewEffect::SendLine(text) => Self::SendLine(text),
+            terminal_agent::TerminalViewEffect::OpenLink(link) => Self::OpenLink(link),
+            terminal_agent::TerminalViewEffect::Copy(text) => Self::Copy(text),
+            terminal_agent::TerminalViewEffect::Menu(items) => {
+                Self::Menu(items.into_iter().map(Into::into).collect())
+            }
+            terminal_agent::TerminalViewEffect::Refresh => Self::Refresh,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalCaretMotion> for extension::TerminalCaretMotion {
+    fn from(value: terminal_agent::TerminalCaretMotion) -> Self {
+        Self {
+            distance_px: value.distance_px,
+            rotate_deg: value.rotate_deg,
+            period_ms: value.period_ms,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalCaretMark> for extension::TerminalCaretMark {
+    fn from(value: terminal_agent::TerminalCaretMark) -> Self {
+        Self {
+            icon: value.icon,
+            color: value.color,
+            position: value.position.into(),
+            pulse_ms: value.pulse_ms,
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalCaretStyle> for extension::TerminalCaretStyle {
+    fn from(value: terminal_agent::TerminalCaretStyle) -> Self {
+        Self {
+            color: value.color,
+            gradient_to: value.gradient_to,
+            pulse_ms: value.pulse_ms,
+            motion: value.motion.map(Into::into),
+            marks: value.marks.into_iter().map(Into::into).collect(),
+            tooltip: value.tooltip,
+            recheck_ms: value.recheck_ms,
         }
     }
 }
