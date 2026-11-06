@@ -49,6 +49,20 @@ strip = "debuginfo"
 debug = false
 strip = "debuginfo"
 
+# The installed app (script/install-main). Like dev, it rebuilds incrementally and only
+# the crates that changed, but Zed's own crates are optimized more. Debug assertions are
+# off because, with them on, rust-embed reads assets from this checkout at runtime instead
+# of embedding them, and the release channel could be overridden from the environment.
+[profile.app]
+inherits = "dev"
+opt-level = 2
+debug-assertions = false
+overflow-checks = false
+incremental = true
+
+[profile.app.package."*"]
+opt-level = 3
+
 # `dbg` inherits dev, strip included; keep its full debug info.
 [profile.dbg]
 strip = "none"
