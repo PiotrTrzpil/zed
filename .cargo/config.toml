@@ -1,3 +1,7 @@
+# Machine-specific settings, such as a target-dir on another disk, go in the gitignored
+# config.local.toml next to this file.
+include = [{ path = "config.local.toml", optional = true }]
+
 [target.'cfg(all())']
 # v0 mangling scheme provides more detailed backtraces around closures
 rustflags = ["-C", "symbol-mangling-version=v0", "--cfg", "tokio_unstable"]

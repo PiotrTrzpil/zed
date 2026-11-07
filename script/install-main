@@ -13,6 +13,7 @@
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source script/lib/external-target.sh
 
 clean=0
 clean_all=0
@@ -32,13 +33,13 @@ if ((clean_experimental)); then
         echo "--clean-experimental doesn't install, so it can't be combined with --clean or --clean-all" >&2
         exit 2
     fi
-    if pgrep -af "$PWD/target/(debug|release)/zed" >/dev/null; then
+    if pgrep -af "$target_dir/(debug|release)/zed" >/dev/null; then
         echo "The experimental Zed is running; quit it first (cmd-q), then rerun." >&2
         exit 1
     fi
     echo "Deleting the experimental build's data..."
-    # run-experimental builds for the host into target/debug and target/release; the
-    # installed app's build lives under target/<triple>, which these leave alone.
+    # run-experimental builds for the host into <target>/debug and <target>/release; the
+    # installed app's build lives under <target>/<triple>, which these leave alone.
     cargo clean --profile dev
     cargo clean --release
     exit 0
@@ -46,7 +47,7 @@ fi
 
 app=/Applications/Zed.app
 triple="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
-build_dir="target/$triple/app"
+build_dir="$target_dir/$triple/app"
 settings="$HOME/.config/zed/settings.json"
 
 if pgrep -af "^$app/Contents/MacOS/zed" >/dev/null; then
@@ -66,7 +67,7 @@ fi
 # The app profile (.cargo/config.toml) rather than release: it compiles incrementally
 # with 16 codegen units and no debug info, so a small change rebuilds only what changed
 # instead of recompiling whole crates single-threaded. Building for an explicit --target
-# keeps it apart from run-experimental's target/debug: the release channel is compiled into
+# keeps it apart from run-experimental's <target>/debug: the release channel is compiled into
 # the release_channel crate, so sharing one directory would rebuild most of Zed whenever
 # the two alternate.
 export ZED_RELEASE_CHANNEL=stable

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Delete superseded test binaries in target/debug/deps, keeping the newest per crate.
+# Delete superseded test binaries in <target>/debug/deps, keeping the newest per crate.
 #
 # Each `cargo test -p <crate>` links a test binary of several hundred MB, and building the
 # same crate with other features or flags leaves the older binary behind. Only the newest
@@ -8,8 +8,10 @@
 # Usage: script/prune-test-builds [--dry-run]
 
 set -euo pipefail
+cd "$(dirname "$0")/.."
+source script/lib/external-target.sh
 
-deps="$(dirname "$0")/../target/debug/deps"
+deps="$target_dir/debug/deps"
 dry_run=0
 [ "${1:-}" = "--dry-run" ] && dry_run=1
 [ -d "$deps" ] || exit 0
@@ -20,7 +22,7 @@ test_binaries() {
 }
 
 while read -r crate; do
-    # An app binary (zed, cli, ...) is copied to target/debug/<name>; its build here is
+    # An app binary (zed, cli, ...) is copied to <target>/debug/<name>; its build here is
     # current, so leave crates with one alone.
     [ -x "$deps/../$crate" ] && continue
     # Newest first; everything after the first is superseded.

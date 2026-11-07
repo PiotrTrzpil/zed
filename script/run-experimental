@@ -38,6 +38,7 @@ if [[ ! -f "$config_dir/settings.json" ]]; then
 fi
 
 cd "$(dirname "$0")/.."
+source script/lib/external-target.sh
 cargo build -p zed ${profile[@]+"${profile[@]}"}
 
 # Cargo keeps an incremental cache per build variant of each crate (lib, tests, feature
@@ -48,7 +49,7 @@ prune_incremental() {
     local cutoff=$(($(date +%s) - 7 * 86400))
     local incremental dir name
     shopt -s nullglob
-    for incremental in target/*/incremental; do
+    for incremental in "$target_dir"/*/incremental; do
         for dir in "$incremental"/*/; do
             dir="${dir%/}"
             name="$(basename "$dir")"
