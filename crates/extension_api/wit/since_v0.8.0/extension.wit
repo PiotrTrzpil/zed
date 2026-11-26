@@ -15,7 +15,7 @@ world extension {
     use lsp.{completion, symbol};
     use process.{command};
     use slash-command.{slash-command, slash-command-argument-completion, slash-command-output};
-    use terminal-agent.{terminal-agent-conversation, terminal-agent-file, terminal-agent-icon-context, terminal-agent-presence, terminal-agent-status, terminal-badge-style, terminal-icon-overlay, terminal-icon-overlay-kind, terminal-icon-overlay-position, terminal-icon-style, terminal-caret-style, terminal-menu-item, terminal-view-context, terminal-view-effect, terminal-view-node, terminal-view-slot};
+    use terminal-agent.{terminal-agent-conversation, terminal-agent-file, terminal-agent-icon-context, terminal-agent-process, terminal-agent-presence, terminal-agent-status, terminal-badge-style, terminal-icon-overlay, terminal-icon-overlay-kind, terminal-icon-overlay-position, terminal-icon-style, terminal-caret-style, terminal-menu-item, terminal-view-context, terminal-view-effect, terminal-view-node, terminal-view-slot};
 
     /// Initializes the extension.
     export init-extension: func();
@@ -185,10 +185,13 @@ world extension {
     export inspect-terminal-agent: func(agent-id: string, lines: list<string>) -> option<terminal-agent-status>;
 
     /// Reads the conversation metadata for a running terminal agent process.
-    export terminal-agent-conversation: func(agent-id: string, pid: u32, project-files: list<terminal-agent-file>) -> option<terminal-agent-conversation>;
+    /// `processes` are the agent first, then its descendants; empty unless the manifest asks
+    /// for `process_env` or `open_files`.
+    export terminal-agent-conversation: func(agent-id: string, pid: u32, project-files: list<terminal-agent-file>, processes: list<terminal-agent-process>) -> option<terminal-agent-conversation>;
 
-    /// Writes a prompt that starts a new agent session carrying on from this one.
-    export terminal-agent-handoff: func(agent-id: string, pid: u32) -> option<string>;
+    /// Writes a prompt that starts a new agent session carrying on from this one, with the
+    /// tab's badges and link from `context`.
+    export terminal-agent-handoff: func(context: terminal-view-context) -> option<string>;
 
     /// Customizes the terminal tab icon, status overlays, and badges for a running agent.
     export style-terminal-agent-icon: func(context: terminal-agent-icon-context) -> option<terminal-icon-style>;

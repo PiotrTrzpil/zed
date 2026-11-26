@@ -36,8 +36,6 @@ interface terminal-agent {
         badges: list<string>,
         /// Whether the agent marked its current task as done.
         done: option<bool>,
-        /// Optional file path or URL associated with the finished task.
-        link: option<string>,
         /// Extra facts about the conversation, such as token usage or running subagents,
         /// shown in the tab's hover peek in this order.
         details: list<terminal-agent-detail-section>,
@@ -119,6 +117,18 @@ interface terminal-agent {
         content: string,
     }
 
+    /// One process of an agent's tree, with only what its manifest entry asks for.
+    record terminal-agent-process {
+        /// The process id.
+        pid: u32,
+        /// The process's arguments, the program first.
+        argv: list<string>,
+        /// Only variables named in the agent's `process_env` that are set.
+        env: list<tuple<string, string>>,
+        /// Open files under the agent's `read_dirs`, when `open_files` is on (at most 64).
+        open-files: list<string>,
+    }
+
     /// Input state passed to an extension when styling a terminal tab's agent icon.
     record terminal-agent-icon-context {
         /// The identifier of the detected agent.
@@ -143,8 +153,6 @@ interface terminal-agent {
         badges: list<terminal-badge-style>,
         /// Optional override for whether the agent's task is marked done.
         done: option<bool>,
-        /// Optional override for the clickable file path or URL button on the tab.
-        link: option<string>,
     }
 
     /// Where in the terminal UI an extension-drawn view goes.
@@ -157,6 +165,9 @@ interface terminal-agent {
         peek,
         /// A card shown on hovering a header node whose `tooltip-view` names it.
         header-peek,
+        /// A card opened by an `open-panel` effect at the clicked node; it stays open until
+        /// a click outside it or Escape, and renders again on each refresh while open.
+        panel,
     }
 
     /// How a row or column lines up its children along its main axis.
@@ -270,6 +281,8 @@ interface terminal-agent {
         menu(list<terminal-menu-item>),
         /// Renders the terminal's views again.
         refresh,
+        /// Opens the `panel` slot's view as a card at the clicked node (closes it when open).
+        open-panel,
     }
 
     /// Input state passed to an extension when rendering a view or handling its action.

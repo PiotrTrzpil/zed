@@ -37,8 +37,6 @@ pub struct TerminalAgentConversation {
     pub badges: Vec<String>,
     /// Whether the agent marked its current task as done.
     pub done: Option<bool>,
-    /// Optional file path or URL associated with the finished task.
-    pub link: Option<String>,
     /// Extra facts about the conversation, shown in the tab's hover peek in this order.
     pub details: Vec<TerminalAgentDetailSection>,
 }
@@ -126,6 +124,19 @@ pub struct TerminalAgentFile {
     pub content: String,
 }
 
+/// One process of an agent's tree, with only what its manifest entry asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalAgentProcess {
+    /// The process id.
+    pub pid: u32,
+    /// The process's arguments, the program first.
+    pub argv: Vec<String>,
+    /// Only variables named in the agent's `process_env` that are set.
+    pub env: Vec<(String, String)>,
+    /// Open files under the agent's `read_dirs`, when `open_files` is on (at most 64).
+    pub open_files: Vec<String>,
+}
+
 /// Input state passed to an extension when styling a terminal tab's agent icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalAgentIconContext {
@@ -152,8 +163,6 @@ pub struct TerminalIconStyle {
     pub badges: Vec<TerminalBadgeStyle>,
     /// Optional override for whether the agent's task is marked done.
     pub done: Option<bool>,
-    /// Optional override for the clickable file path or URL button on the tab.
-    pub link: Option<String>,
 }
 
 /// Where in the terminal UI an extension-drawn view goes.
@@ -167,6 +176,9 @@ pub enum TerminalViewSlot {
     Peek,
     /// A card shown on hovering a header node whose `tooltip_view` names it.
     HeaderPeek,
+    /// A card opened by an `OpenPanel` effect at the clicked node; it stays open until a
+    /// click outside it or Escape, and renders again on each refresh while open.
+    Panel,
 }
 
 /// How a row or column lines up its children along its main axis.
@@ -283,6 +295,8 @@ pub enum TerminalViewEffect {
     Menu(Vec<TerminalMenuItem>),
     /// Renders the terminal's views again.
     Refresh,
+    /// Opens the `Panel` slot's view as a card at the clicked node (closes it when open).
+    OpenPanel,
 }
 
 /// Input state passed to an extension when rendering a view or handling its action.

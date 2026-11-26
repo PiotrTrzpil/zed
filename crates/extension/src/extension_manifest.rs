@@ -345,6 +345,14 @@ pub struct TerminalAgentManifestEntry {
     /// `terminal_agent_conversation`, so the extension needs no mount of the project.
     #[serde(default)]
     pub project_files: Vec<String>,
+    /// Environment variables to read from the agent's process and its descendants, passed to
+    /// `terminal_agent_conversation` with the ones that are set. Only these are exposed.
+    #[serde(default)]
+    pub process_env: Vec<String>,
+    /// Whether to pass the files each of those processes holds open under `read_dirs` to
+    /// `terminal_agent_conversation` (at most 64 per process).
+    #[serde(default)]
+    pub open_files: bool,
     /// Ways to start the agent, offered in the terminal panel's "New…" menu.
     #[serde(default)]
     pub launch: Vec<TerminalAgentLaunch>,

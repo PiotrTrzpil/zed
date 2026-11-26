@@ -792,6 +792,11 @@ impl extension::ExtensionTerminalAgentProxy for TerminalAgentRegistryProxy {
                     launches,
                 )
                 .with_project_files(entry.project_files)
+                .with_process_wants(
+                    entry.process_env,
+                    expand_read_dirs(&entry.read_dirs),
+                    entry.open_files,
+                )
             })
             .collect();
         let provider = Arc::new(ExtensionTerminalAgentAdapter {
@@ -809,6 +814,23 @@ impl extension::ExtensionTerminalAgentProxy for TerminalAgentRegistryProxy {
     fn unregister_terminal_agent_extension(&self, extension_id: Arc<str>) {
         terminal::agent::TerminalAgentRegistry::unregister_extension(extension_id.as_ref());
     }
+}
+
+/// The absolute directories of a manifest's `read_dirs`; a leading `~` is the home
+/// directory, and entries that are not absolute are dropped.
+fn expand_read_dirs(read_dirs: &[String]) -> Vec<PathBuf> {
+    let home_dir = paths::home_dir();
+    read_dirs
+        .iter()
+        .filter_map(|read_dir| {
+            let read_dir = read_dir.trim();
+            let path = match read_dir.strip_prefix('~') {
+                Some(rest) => home_dir.join(rest.trim_start_matches('/')),
+                None => PathBuf::from(read_dir),
+            };
+            path.is_absolute().then_some(path)
+        })
+        .collect()
 }
 
 struct ExtensionTerminalAgentAdapter {
@@ -876,9 +898,19 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
         kind: terminal::agent::AgentKind,
         pid: u32,
         project_files: Vec<terminal::agent::AgentFile>,
+        processes: Vec<terminal::agent_process::AgentProcess>,
     ) -> futures::future::BoxFuture<'static, Option<terminal::agent::Conversation>> {
         let extension = self.extension.clone();
         let agent_id = kind.id().to_owned();
+        let processes = processes
+            .into_iter()
+            .map(|process| extension::TerminalAgentProcess {
+                pid: process.pid,
+                argv: process.argv,
+                env: process.env,
+                open_files: process.open_files,
+            })
+            .collect();
         let project_files = project_files
             .into_iter()
             .map(|file| extension::TerminalAgentFile {
@@ -888,7 +920,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
             .collect();
         async move {
             let conversation = extension
-                .terminal_agent_conversation(agent_id, pid, project_files)
+                .terminal_agent_conversation(agent_id, pid, project_files, processes)
                 .await
                 .ok()??;
             Some(terminal::agent::Conversation {
@@ -908,7 +940,6 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                     .filter(|badge| !badge.trim().is_empty())
                     .collect(),
                 done: conversation.done,
-                link: conversation.link.filter(|link| !link.trim().is_empty()),
                 details: conversation
                     .details
                     .into_iter()
@@ -936,14 +967,13 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
 
     fn agent_handoff(
         &self,
-        kind: terminal::agent::AgentKind,
-        pid: u32,
+        context: terminal::agent::AgentViewContext,
     ) -> futures::future::BoxFuture<'static, Option<String>> {
         let extension = self.extension.clone();
-        let agent_id = kind.id().to_owned();
+        let context = extension_view_context(context);
         async move {
             extension
-                .terminal_agent_handoff(agent_id, pid)
+                .terminal_agent_handoff(context)
                 .await
                 .log_err()
                 .flatten()
@@ -981,7 +1011,10 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
             pid,
         };
         async move {
-            let style = extension.style_terminal_agent_icon(context).await.ok()??;
+            let style = extension
+                .style_terminal_agent_icon(context)
+                .await
+                .log_err()??;
             let icon = style
                 .icon
                 .as_deref()
@@ -1043,7 +1076,6 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 overlays,
                 badges,
                 done: style.done,
-                link: style.link.filter(|link| !link.trim().is_empty()),
             })
         }
         .boxed()
@@ -1172,6 +1204,9 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                     )
                 }
                 extension::TerminalViewEffect::Refresh => terminal::agent::AgentViewEffect::Refresh,
+                extension::TerminalViewEffect::OpenPanel => {
+                    terminal::agent::AgentViewEffect::OpenPanel
+                }
             })
         }
         .boxed()
@@ -1208,6 +1243,7 @@ fn extension_view_slot(slot: terminal::agent::AgentViewSlot) -> extension::Termi
         terminal::agent::AgentViewSlot::Header => extension::TerminalViewSlot::Header,
         terminal::agent::AgentViewSlot::Peek => extension::TerminalViewSlot::Peek,
         terminal::agent::AgentViewSlot::HeaderPeek => extension::TerminalViewSlot::HeaderPeek,
+        terminal::agent::AgentViewSlot::Panel => extension::TerminalViewSlot::Panel,
     }
 }
 
@@ -1217,6 +1253,7 @@ fn agent_view_slot(slot: extension::TerminalViewSlot) -> terminal::agent::AgentV
         extension::TerminalViewSlot::Header => terminal::agent::AgentViewSlot::Header,
         extension::TerminalViewSlot::Peek => terminal::agent::AgentViewSlot::Peek,
         extension::TerminalViewSlot::HeaderPeek => terminal::agent::AgentViewSlot::HeaderPeek,
+        extension::TerminalViewSlot::Panel => terminal::agent::AgentViewSlot::Panel,
     }
 }
 

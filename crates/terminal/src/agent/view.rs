@@ -30,10 +30,19 @@ pub enum AgentViewSlot {
     Peek,
     /// A card shown on hovering a header node whose `tooltip_view` names it.
     HeaderPeek,
+    /// A card an `OpenPanel` effect opens at the clicked node; it stays open until a
+    /// click outside it or Escape, and is drawn again on each refresh while open.
+    Panel,
 }
 
 impl AgentViewSlot {
-    pub const ALL: [Self; 4] = [Self::Tab, Self::Header, Self::Peek, Self::HeaderPeek];
+    pub const ALL: [Self; 5] = [
+        Self::Tab,
+        Self::Header,
+        Self::Peek,
+        Self::HeaderPeek,
+        Self::Panel,
+    ];
 }
 
 /// `width` rounded down to its size bucket, in pixels.
@@ -225,6 +234,8 @@ pub enum AgentViewEffect {
     Menu(Vec<AgentMenuItem>),
     /// Renders the terminal's views again.
     Refresh,
+    /// Opens the `Panel` slot's view as a card at the clicked node (closes it when open).
+    OpenPanel,
 }
 
 /// What an extension is told when it draws a slot or handles a click in one.

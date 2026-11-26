@@ -210,11 +210,15 @@ pub trait Extension: Send + Sync + 'static {
         _agent_id: String,
         _pid: u32,
         _project_files: Vec<TerminalAgentFile>,
+        _processes: Vec<TerminalAgentProcess>,
     ) -> Result<Option<TerminalAgentConversation>> {
         Ok(None)
     }
 
-    async fn terminal_agent_handoff(&self, _agent_id: String, _pid: u32) -> Result<Option<String>> {
+    async fn terminal_agent_handoff(
+        &self,
+        _context: TerminalViewContext,
+    ) -> Result<Option<String>> {
         Ok(None)
     }
 

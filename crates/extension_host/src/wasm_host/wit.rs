@@ -39,10 +39,10 @@ pub use latest::{
     zed::extension::slash_command::{SlashCommandArgumentCompletion, SlashCommandOutput},
     zed::extension::terminal_agent::{
         TerminalAgentConversation, TerminalAgentFile, TerminalAgentIconContext,
-        TerminalAgentPresence, TerminalAgentStatus, TerminalBadgeStyle, TerminalCaretStyle,
-        TerminalIconOverlay, TerminalIconOverlayKind, TerminalIconOverlayPosition,
-        TerminalIconStyle, TerminalViewContext, TerminalViewEffect, TerminalViewNode,
-        TerminalViewSlot,
+        TerminalAgentPresence, TerminalAgentProcess, TerminalAgentStatus, TerminalBadgeStyle,
+        TerminalCaretStyle, TerminalIconOverlay, TerminalIconOverlayKind,
+        TerminalIconOverlayPosition, TerminalIconStyle, TerminalViewContext, TerminalViewEffect,
+        TerminalViewNode, TerminalViewSlot,
     },
 };
 pub use since_v0_0_4::LanguageServerConfig;
@@ -1327,10 +1327,11 @@ impl Extension {
         agent_id: &str,
         pid: u32,
         project_files: &[TerminalAgentFile],
+        processes: &[TerminalAgentProcess],
     ) -> wasmtime::Result<Option<TerminalAgentConversation>> {
         match self {
             Extension::V0_8_0(ext) => {
-                ext.call_terminal_agent_conversation(store, agent_id, pid, project_files)
+                ext.call_terminal_agent_conversation(store, agent_id, pid, project_files, processes)
                     .await
             }
             Extension::V0_6_0(_)
@@ -1348,11 +1349,10 @@ impl Extension {
     pub async fn call_terminal_agent_handoff(
         &self,
         store: &mut Store<WasmState>,
-        agent_id: &str,
-        pid: u32,
+        context: &TerminalViewContext,
     ) -> wasmtime::Result<Option<String>> {
         match self {
-            Extension::V0_8_0(ext) => ext.call_terminal_agent_handoff(store, agent_id, pid).await,
+            Extension::V0_8_0(ext) => ext.call_terminal_agent_handoff(store, context).await,
             Extension::V0_6_0(_)
             | Extension::V0_5_0(_)
             | Extension::V0_4_0(_)

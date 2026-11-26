@@ -1,13 +1,13 @@
 //! Draws the views an agent's extension returns for slots of the terminal UI, and the
 //! status marks (dots, pills, spinners) they share with the agent icon's overlays.
 
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use collections::HashMap;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, FontWeight, Hsla, Pixels, Point,
-    SharedString, Styled, Window, canvas, div, pulsating_between,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Div, ElementId, FontWeight, Hsla,
+    Pixels, Point, SharedString, Styled, Window, canvas, div, pulsating_between,
 };
 use terminal::agent::{
     AgentIconOverlayPosition, AgentViewAlign, AgentViewKind, AgentViewLayout, AgentViewNode,
@@ -17,8 +17,10 @@ use ui::{CircularProgress, CommonAnimationExt, Tooltip, prelude::*};
 
 use crate::badges::{self, BadgeColor};
 
-/// Runs a node's action: its id, and where it was clicked in the window.
-pub(crate) type ViewActionHandler = Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>;
+/// Runs a node's action: its id, where it was clicked in the window and the bounds of the
+/// clicked node.
+pub(crate) type ViewActionHandler =
+    Rc<dyn Fn(SharedString, Point<Pixels>, Bounds<Pixels>, &mut Window, &mut App)>;
 
 /// A round status dot of `size` pixels, styled onto `base`.
 pub(crate) fn status_dot(base: Div, size: f32, color: Hsla) -> Div {
@@ -384,12 +386,31 @@ impl ViewRenderer<'_> {
                 (None, None) => this,
             })
             .when_some(action, |this, (action, on_action)| {
+                let node_bounds = Rc::new(Cell::new(Bounds::default()));
+                let probe_bounds = node_bounds.clone();
                 this.cursor_pointer()
                     .rounded_sm()
                     .hover(move |style| style.bg(hover))
+                    .relative()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| probe_bounds.set(bounds),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
                     .on_click(move |event, window, cx| {
                         cx.stop_propagation();
-                        on_action(action.clone(), event.position(), window, cx);
+                        on_action(
+                            action.clone(),
+                            event.position(),
+                            node_bounds.get(),
+                            window,
+                            cx,
+                        );
                     })
             });
         match node.pulse_ms {

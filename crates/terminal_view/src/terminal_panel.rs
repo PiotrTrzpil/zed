@@ -221,7 +221,6 @@ impl TerminalPanel {
                 }
             }),
         };
-        terminal_panel.apply_tab_bar_buttons(&terminal_panel.active_pane, cx);
         terminal_panel
     }
 
@@ -249,7 +248,7 @@ impl TerminalPanel {
     pub fn set_assistant_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.assistant_enabled = enabled;
         for pane in self.center.panes() {
-            self.apply_tab_bar_buttons(pane, cx);
+            pane.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -373,127 +372,126 @@ impl TerminalPanel {
         )
     }
 
-    pub(crate) fn apply_tab_bar_buttons(
-        &self,
-        terminal_pane: &Entity<Pane>,
-        cx: &mut Context<Self>,
+    /// Puts the terminal buttons in `pane`'s tab bar: the "New…" menu with the agents'
+    /// launch commands and the templates, split, all terminals and zoom. Every terminal
+    /// pane gets them from [`new_terminal_pane`], so panes restored from the last session
+    /// or split off by a drag show the same menu as the first one. The inline assist
+    /// button follows the panel's `assistant_enabled` at each render.
+    fn set_tab_bar_buttons(
+        pane: &mut Pane,
+        terminal_panel: WeakEntity<Self>,
+        cx: &mut Context<Pane>,
     ) {
-        let assistant_enabled = self.assistant_enabled;
-        terminal_pane.update(cx, |pane, cx| {
-            pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
-                let split_context = pane
-                    .active_item()
-                    .and_then(|item| item.downcast::<TerminalView>())
-                    .map(|terminal_view| terminal_view.read(cx).focus_handle.clone());
-                let has_focused_rename_editor = pane
-                    .active_item()
-                    .and_then(|item| item.downcast::<TerminalView>())
-                    .is_some_and(|view| view.read(cx).rename_editor_is_focused(window, cx));
-                if !pane.has_focus(window, cx)
-                    && !pane.context_menu_focused(window, cx)
-                    && !has_focused_rename_editor
-                {
-                    return (None, None);
-                }
-                let focus_handle = pane.focus_handle(cx);
-                let right_children = h_flex()
-                    .gap(DynamicSpacing::Base02.rems(cx))
-                    .child(
-                        PopoverMenu::new("terminal-tab-bar-popover-menu")
-                            .trigger_with_tooltip(
-                                IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
-                                Tooltip::text("New…"),
-                            )
-                            .anchor(Anchor::TopRight)
-                            .with_handle(pane.new_item_context_menu_handle.clone())
-                            .menu(move |window, cx| {
-                                let focus_handle = focus_handle.clone();
-                                let templates = terminal_templates(cx);
-                                let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    let mut menu = menu.context(focus_handle.clone()).action(
-                                        "New Terminal",
-                                        workspace::NewTerminal::default().boxed_clone(),
-                                    );
-                                    for template in templates {
-                                        menu = menu.item(template_menu_entry(
-                                            template,
-                                            focus_handle.clone(),
-                                        ));
-                                    }
-                                    menu.separator()
-                                        // We want the focus to go back to terminal panel once task modal is dismissed,
-                                        // hence we focus that first. Otherwise, we'd end up without a focused element, as
-                                        // context menu will be gone the moment we spawn the modal.
-                                        .action(
-                                            "Spawn Task",
-                                            zed_actions::Spawn::modal().boxed_clone(),
-                                        )
-                                });
-
-                                Some(menu)
-                            }),
-                    )
-                    .when(assistant_enabled, |this| {
-                        this.when_some(split_context.clone(), |this, focus_handle| {
-                            this.child(InlineAssistTabBarButton { focus_handle })
-                        })
-                    })
-                    .child(
-                        PopoverMenu::new("terminal-pane-tab-bar-split")
-                            .trigger_with_tooltip(
-                                IconButton::new("terminal-pane-split", IconName::Split)
-                                    .icon_size(IconSize::Small),
-                                Tooltip::text("Split Pane"),
-                            )
-                            .anchor(Anchor::TopRight)
-                            .with_handle(pane.split_item_context_menu_handle.clone())
-                            .menu({
-                                move |window, cx| {
-                                    ContextMenu::build(window, cx, |menu, _, _| {
-                                        menu.when_some(
-                                            split_context.clone(),
-                                            |menu, split_context| menu.context(split_context),
-                                        )
-                                        .action("Split Right", SplitRight::default().boxed_clone())
-                                        .action("Split Left", SplitLeft::default().boxed_clone())
-                                        .action("Split Up", SplitUp::default().boxed_clone())
-                                        .action("Split Down", SplitDown::default().boxed_clone())
-                                    })
-                                    .into()
+        pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
+            let assistant_enabled = terminal_panel
+                .upgrade()
+                .is_some_and(|panel| panel.read(cx).assistant_enabled);
+            let split_context = pane
+                .active_item()
+                .and_then(|item| item.downcast::<TerminalView>())
+                .map(|terminal_view| terminal_view.read(cx).focus_handle.clone());
+            let has_focused_rename_editor = pane
+                .active_item()
+                .and_then(|item| item.downcast::<TerminalView>())
+                .is_some_and(|view| view.read(cx).rename_editor_is_focused(window, cx));
+            if !pane.has_focus(window, cx)
+                && !pane.context_menu_focused(window, cx)
+                && !has_focused_rename_editor
+            {
+                return (None, None);
+            }
+            let focus_handle = pane.focus_handle(cx);
+            let right_children = h_flex()
+                .gap(DynamicSpacing::Base02.rems(cx))
+                .child(
+                    PopoverMenu::new("terminal-tab-bar-popover-menu")
+                        .trigger_with_tooltip(
+                            IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
+                            Tooltip::text("New…"),
+                        )
+                        .anchor(Anchor::TopRight)
+                        .with_handle(pane.new_item_context_menu_handle.clone())
+                        .menu(move |window, cx| {
+                            let focus_handle = focus_handle.clone();
+                            let templates = terminal_templates(cx);
+                            let menu = ContextMenu::build(window, cx, |menu, _, _| {
+                                let mut menu = menu.context(focus_handle.clone()).action(
+                                    "New Terminal",
+                                    workspace::NewTerminal::default().boxed_clone(),
+                                );
+                                for template in templates {
+                                    menu = menu
+                                        .item(template_menu_entry(template, focus_handle.clone()));
                                 }
-                            }),
-                    )
-                    .child(
-                        IconButton::new("terminal-all-sessions", IconName::LucideColumns2)
-                            .icon_size(IconSize::Small)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(ToggleAllSessions.boxed_clone(), cx);
-                            })
-                            .tooltip(|_window, cx| {
-                                Tooltip::for_action("Show All Terminals", &ToggleAllSessions, cx)
-                            }),
-                    )
-                    .child({
-                        let zoomed = pane.is_zoomed();
-                        IconButton::new("toggle_zoom", IconName::Maximize)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(zoomed)
-                            .selected_icon(IconName::Minimize)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
-                            }))
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(
-                                    if zoomed { "Zoom Out" } else { "Zoom In" },
-                                    &ToggleZoom,
-                                    cx,
-                                )
-                            })
+                                menu.separator()
+                                    // We want the focus to go back to terminal panel once task modal is dismissed,
+                                    // hence we focus that first. Otherwise, we'd end up without a focused element, as
+                                    // context menu will be gone the moment we spawn the modal.
+                                    .action("Spawn Task", zed_actions::Spawn::modal().boxed_clone())
+                            });
+
+                            Some(menu)
+                        }),
+                )
+                .when(assistant_enabled, |this| {
+                    this.when_some(split_context.clone(), |this, focus_handle| {
+                        this.child(InlineAssistTabBarButton { focus_handle })
                     })
-                    .into_any_element()
-                    .into();
-                (None, right_children)
-            });
+                })
+                .child(
+                    PopoverMenu::new("terminal-pane-tab-bar-split")
+                        .trigger_with_tooltip(
+                            IconButton::new("terminal-pane-split", IconName::Split)
+                                .icon_size(IconSize::Small),
+                            Tooltip::text("Split Pane"),
+                        )
+                        .anchor(Anchor::TopRight)
+                        .with_handle(pane.split_item_context_menu_handle.clone())
+                        .menu({
+                            move |window, cx| {
+                                ContextMenu::build(window, cx, |menu, _, _| {
+                                    menu.when_some(split_context.clone(), |menu, split_context| {
+                                        menu.context(split_context)
+                                    })
+                                    .action("Split Right", SplitRight::default().boxed_clone())
+                                    .action("Split Left", SplitLeft::default().boxed_clone())
+                                    .action("Split Up", SplitUp::default().boxed_clone())
+                                    .action("Split Down", SplitDown::default().boxed_clone())
+                                })
+                                .into()
+                            }
+                        }),
+                )
+                .child(
+                    IconButton::new("terminal-all-sessions", IconName::LucideColumns2)
+                        .icon_size(IconSize::Small)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(ToggleAllSessions.boxed_clone(), cx);
+                        })
+                        .tooltip(|_window, cx| {
+                            Tooltip::for_action("Show All Terminals", &ToggleAllSessions, cx)
+                        }),
+                )
+                .child({
+                    let zoomed = pane.is_zoomed();
+                    IconButton::new("toggle_zoom", IconName::Maximize)
+                        .icon_size(IconSize::Small)
+                        .toggle_state(zoomed)
+                        .selected_icon(IconName::Minimize)
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
+                        }))
+                        .tooltip(move |_window, cx| {
+                            Tooltip::for_action(
+                                if zoomed { "Zoom Out" } else { "Zoom In" },
+                                &ToggleZoom,
+                                cx,
+                            )
+                        })
+                })
+                .into_any_element()
+                .into();
+            (None, right_children)
         });
     }
 
@@ -879,7 +877,7 @@ impl TerminalPanel {
                 .log_err()?;
 
             panel
-                .update_in(cx, move |terminal_panel, window, cx| {
+                .update_in(cx, move |_, window, cx| {
                     let terminal_view = Box::new(cx.new(|cx| {
                         TerminalView::new(
                             terminal.clone(),
@@ -891,7 +889,6 @@ impl TerminalPanel {
                         )
                     }));
                     let pane = new_terminal_pane(weak_workspace, project, is_zoomed, window, cx);
-                    terminal_panel.apply_tab_bar_buttons(&pane, cx);
                     pane.update(cx, |pane, cx| {
                         pane.add_item(terminal_view, true, true, None, window, cx);
                     });
@@ -1666,6 +1663,7 @@ pub fn new_terminal_pane(
         pane.set_should_display_tab_bar(|_, _| true);
         pane.set_zoom_out_on_close(false);
         apply_tab_bar_placement(&mut pane, cx);
+        TerminalPanel::set_tab_bar_buttons(&mut pane, terminal_panel.downgrade(), cx);
 
         let split_closure_terminal_panel = terminal_panel.downgrade();
         pane.set_can_split(Some(Arc::new(move |pane, dragged_item, _window, cx| {
@@ -2312,14 +2310,14 @@ mod tests {
             _: terminal::agent::AgentKind,
             _: u32,
             _: Vec<terminal::agent::AgentFile>,
+            _: Vec<terminal::agent_process::AgentProcess>,
         ) -> futures::future::BoxFuture<'static, Option<terminal::agent::Conversation>> {
             Box::pin(async { None })
         }
 
         fn agent_handoff(
             &self,
-            _: terminal::agent::AgentKind,
-            _: u32,
+            _: terminal::agent::AgentViewContext,
         ) -> futures::future::BoxFuture<'static, Option<String>> {
             Box::pin(async { None })
         }

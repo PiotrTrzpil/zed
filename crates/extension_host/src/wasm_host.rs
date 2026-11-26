@@ -9,9 +9,9 @@ use extension::{
     CodeLabel, Command, Completion, ContextServerConfiguration, DebugAdapterBinary,
     DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy, KeyValueStoreDelegate,
     ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, Symbol,
-    TerminalAgentConversation, TerminalAgentFile, TerminalAgentIconContext, TerminalAgentStatus,
-    TerminalCaretStyle, TerminalIconStyle, TerminalViewContext, TerminalViewEffect,
-    TerminalViewNode, TerminalViewSlot, WorktreeDelegate,
+    TerminalAgentConversation, TerminalAgentFile, TerminalAgentIconContext, TerminalAgentProcess,
+    TerminalAgentStatus, TerminalCaretStyle, TerminalIconStyle, TerminalViewContext,
+    TerminalViewEffect, TerminalViewNode, TerminalViewSlot, WorktreeDelegate,
 };
 use fs::Fs;
 use futures::future::LocalBoxFuture;
@@ -579,12 +579,20 @@ impl extension::Extension for WasmExtension {
         agent_id: String,
         pid: u32,
         project_files: Vec<TerminalAgentFile>,
+        processes: Vec<TerminalAgentProcess>,
     ) -> Result<Option<TerminalAgentConversation>> {
         self.call(move |extension, store| {
             async move {
                 let project_files: Vec<_> = project_files.into_iter().map(Into::into).collect();
+                let processes: Vec<_> = processes.into_iter().map(Into::into).collect();
                 let conversation = extension
-                    .call_terminal_agent_conversation(store, &agent_id, pid, &project_files)
+                    .call_terminal_agent_conversation(
+                        store,
+                        &agent_id,
+                        pid,
+                        &project_files,
+                        &processes,
+                    )
                     .await?;
                 anyhow::Ok(conversation.map(Into::into))
             }
@@ -593,11 +601,11 @@ impl extension::Extension for WasmExtension {
         .await?
     }
 
-    async fn terminal_agent_handoff(&self, agent_id: String, pid: u32) -> Result<Option<String>> {
+    async fn terminal_agent_handoff(&self, context: TerminalViewContext) -> Result<Option<String>> {
         self.call(move |extension, store| {
             async move {
                 let handoff = extension
-                    .call_terminal_agent_handoff(store, &agent_id, pid)
+                    .call_terminal_agent_handoff(store, &context.into())
                     .await?;
                 anyhow::Ok(handoff)
             }

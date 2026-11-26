@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_process;
 mod mappings;
 
 mod alacritty;
@@ -1502,6 +1503,21 @@ impl TerminalBuilder {
             }
             anyhow::Ok(())
         });
+
+        let mut registry_changes = agent::TerminalAgentRegistry::watch();
+        self.terminal.agent.registry_task = Some(cx.spawn(async move |terminal, cx| {
+            while registry_changes.next().await.is_some() {
+                // A reload registers its extensions one after another: read once after.
+                cx.background_executor().timer(agent::REGISTRY_SETTLE).await;
+                while registry_changes.try_recv().is_ok() {}
+                if terminal
+                    .update(cx, |terminal, cx| terminal.rescan_agent(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
         self.terminal
     }
 
@@ -3203,10 +3219,19 @@ impl Terminal {
     /// Asks the agent's extension for a prompt that starts a new session carrying on from
     /// the foreground agent's conversation. `None` when no agent runs or none can hand off.
     pub fn agent_handoff(&self, cx: &App) -> Task<Option<String>> {
-        let kind = self.agent.hold.shown().map(|status| status.kind);
-        match kind.zip(self.agent.pid) {
-            Some((kind, pid)) => {
-                cx.background_spawn(agent::TerminalAgentRegistry::agent_handoff(kind, pid))
+        // The extension gets the tab's badges, done mark and link; no slot is drawn here,
+        // so the width is 0.
+        let context = self
+            .agent
+            .view_context(agent::AgentViewSlot::Tab)
+            .filter(|context| context.pid.is_some())
+            .map(|context| agent::AgentViewContext {
+                width_px: 0,
+                ..context
+            });
+        match context {
+            Some(context) => {
+                cx.background_spawn(agent::TerminalAgentRegistry::agent_handoff(context))
             }
             None => Task::ready(None),
         }
@@ -3258,6 +3283,16 @@ impl Terminal {
             })
             .ok();
         }));
+    }
+
+    /// Reads the agent again with the extensions registered now: forgets a process found
+    /// not to be an agent (no extension may have declared it then), scans the screen and
+    /// asks for the icon and views again, which an unchanged status would not.
+    fn rescan_agent(&mut self, cx: &mut Context<Self>) {
+        self.agent.detected_process = None;
+        self.agent.scan_task = None;
+        self.schedule_agent_scan(std::time::Duration::ZERO, cx);
+        self.refresh_agent_style(cx);
     }
 
     fn scan_agent(&mut self, cx: &mut Context<Self>) {
@@ -3347,7 +3382,6 @@ impl Terminal {
                     self.agent.session_id = None;
                     self.agent.conversation_badges.clear();
                     self.agent.conversation_done = None;
-                    self.agent.conversation_link = None;
                     self.agent.icon_style = None;
                     self.agent.clear_views();
                 }
@@ -3368,7 +3402,6 @@ impl Terminal {
                 self.agent.session_id = None;
                 self.agent.conversation_badges.clear();
                 self.agent.conversation_done = None;
-                self.agent.conversation_link = None;
                 self.agent.title_task = None;
                 self.agent.title_read_at = None;
                 self.agent.icon_style = None;
@@ -3440,18 +3473,29 @@ impl Terminal {
         // A remote terminal's working directory is on another machine.
         let cwd = self.working_directory();
         let names = agent::TerminalAgentRegistry::project_files(kind);
+        // Likewise the agent's processes: a remote terminal's pid is the local client's.
+        let wants = if self.is_remote_terminal {
+            agent_process::ProcessWants::default()
+        } else {
+            agent::TerminalAgentRegistry::process_wants(kind)
+        };
         let read_files = cx.background_spawn(async move {
-            match cwd {
+            let project_files = match cwd {
                 Some(cwd) if !names.is_empty() => agent::read_project_files(&cwd, &names),
                 _ => Vec::new(),
-            }
+            };
+            (project_files, agent_process::collect(pid, &wants))
         });
         self.agent.title_task = Some(cx.spawn(async move |this, cx| {
-            let project_files = read_files.await;
-            let conversation =
-                agent::TerminalAgentRegistry::agent_conversation(kind, pid, project_files)
-                    .await
-                    .unwrap_or_default();
+            let (project_files, processes) = read_files.await;
+            let conversation = agent::TerminalAgentRegistry::agent_conversation(
+                kind,
+                pid,
+                project_files,
+                processes,
+            )
+            .await
+            .unwrap_or_default();
             this.update(cx, |this, cx| {
                 let changed = this.agent.title != conversation.title
                     || this.agent.description != conversation.description
@@ -3459,8 +3503,7 @@ impl Terminal {
                     || this.agent.details != conversation.details
                     || this.agent.session_id != conversation.session_id
                     || this.agent.conversation_badges != conversation.badges
-                    || this.agent.conversation_done != conversation.done
-                    || this.agent.conversation_link != conversation.link;
+                    || this.agent.conversation_done != conversation.done;
                 if this.agent.pid == Some(pid) && changed {
                     // A new prompt takes the done mark of the task before it off.
                     if this.agent.last_input.is_some()
@@ -3475,7 +3518,6 @@ impl Terminal {
                     this.agent.session_id = conversation.session_id;
                     this.agent.conversation_badges = conversation.badges;
                     this.agent.conversation_done = conversation.done;
-                    this.agent.conversation_link = conversation.link;
                     this.refresh_agent_style(cx);
                     cx.emit(Event::AgentChanged);
                 }
@@ -3565,8 +3607,10 @@ impl Terminal {
         if !agent::TerminalAgentRegistry::has_extensions() {
             return;
         }
+        let panel_open = self.agent.panel_open;
         let contexts: Vec<_> = agent::AgentViewSlot::ALL
             .into_iter()
+            .filter(|slot| panel_open || *slot != agent::AgentViewSlot::Panel)
             .filter_map(|slot| Some((slot, self.agent.view_context(slot)?)))
             .collect();
         if contexts.is_empty() {
@@ -3640,6 +3684,29 @@ impl Terminal {
         self.agent.caret_style.as_ref()
     }
 
+    /// Whether the `Panel` view is open: only while an agent shows.
+    pub fn agent_panel_open(&self) -> bool {
+        self.agent.panel_open && self.agent.hold.shown().is_some()
+    }
+
+    /// Opens or closes the `Panel` view, which is drawn only while open.
+    pub fn set_agent_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.agent.panel_open == open {
+            return;
+        }
+        self.agent.panel_open = open;
+        if open {
+            self.refresh_agent_views(cx);
+        } else if self
+            .agent
+            .views
+            .remove(&agent::AgentViewSlot::Panel)
+            .is_some()
+        {
+            cx.emit(Event::AgentChanged);
+        }
+    }
+
     /// Notes whether the terminal has focus, which the agent's views are drawn with.
     pub fn set_agent_view_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
         if self.agent.focused != focused {
@@ -3683,10 +3750,9 @@ impl Terminal {
         }
     }
 
-    /// Sending the next prompt takes the done mark (and its link) off.
+    /// Sending the next prompt takes the done mark off.
     fn clear_agent_done(&mut self) {
         self.agent.conversation_done = None;
-        self.agent.conversation_link = None;
         let Some(path) = self.agent.badges_path.clone() else {
             return;
         };
@@ -3694,7 +3760,6 @@ impl Terminal {
             return;
         }
         self.agent.badges.done = false;
-        self.agent.badges.link.clear();
         let badges = self.agent.badges.clone();
         self.background_executor
             .spawn(async move {

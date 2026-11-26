@@ -39,7 +39,8 @@ pub use wit::{
     },
     zed::extension::terminal_agent::{
         TerminalAgentConversation, TerminalAgentDetail, TerminalAgentDetailSection,
-        TerminalAgentFile, TerminalAgentIconContext, TerminalAgentPresence, TerminalAgentStatus,
+        TerminalAgentFile, TerminalAgentIconContext, TerminalAgentPresence, TerminalAgentProcess,
+        TerminalAgentStatus,
         TerminalBadgeStyle, TerminalCaretMark, TerminalCaretMotion, TerminalCaretStyle,
         TerminalIconOverlay, TerminalIconOverlayKind, TerminalIconOverlayPosition,
         TerminalIconStyle, TerminalMenuItem, TerminalViewAlign, TerminalViewContext,
@@ -307,18 +308,21 @@ pub trait Extension: Send + Sync {
 
     /// Reads the conversation metadata for a running terminal agent process.
     /// `project_files` are the agent's `project_files` from the manifest that exist in its
-    /// working directory, with their text; empty for remote terminals.
+    /// working directory, with their text; empty for remote terminals. `processes` are the
+    /// agent first, then its descendants, with the env and open files the manifest asks for.
     fn terminal_agent_conversation(
         &mut self,
         _agent_id: String,
         _pid: u32,
         _project_files: Vec<TerminalAgentFile>,
+        _processes: Vec<TerminalAgentProcess>,
     ) -> Option<TerminalAgentConversation> {
         None
     }
 
-    /// Writes a prompt that starts a new agent session carrying on from this one.
-    fn terminal_agent_handoff(&mut self, _agent_id: String, _pid: u32) -> Option<String> {
+    /// Writes a prompt that starts a new agent session carrying on from this one; `context`
+    /// carries the tab's badges.
+    fn terminal_agent_handoff(&mut self, _context: TerminalViewContext) -> Option<String> {
         None
     }
 
@@ -648,12 +652,13 @@ impl wit::Guest for Component {
         agent_id: String,
         pid: u32,
         project_files: Vec<TerminalAgentFile>,
+        processes: Vec<TerminalAgentProcess>,
     ) -> Option<TerminalAgentConversation> {
-        extension().terminal_agent_conversation(agent_id, pid, project_files)
+        extension().terminal_agent_conversation(agent_id, pid, project_files, processes)
     }
 
-    fn terminal_agent_handoff(agent_id: String, pid: u32) -> Option<String> {
-        extension().terminal_agent_handoff(agent_id, pid)
+    fn terminal_agent_handoff(context: TerminalViewContext) -> Option<String> {
+        extension().terminal_agent_handoff(context)
     }
 
     fn style_terminal_agent_icon(context: TerminalAgentIconContext) -> Option<TerminalIconStyle> {

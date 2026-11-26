@@ -39,7 +39,9 @@ fi
 
 cd "$(dirname "$0")/.."
 source script/lib/external-target.sh
-cargo build -p zed ${profile[@]+"${profile[@]}"}
+source script/lib/low-priority.sh
+# Only the build runs at low priority; the app itself is started at normal priority below.
+low_priority cargo build -p zed ${profile[@]+"${profile[@]}"}
 
 # Cargo keeps an incremental cache per build variant of each crate (lib, tests, feature
 # sets) and never deletes old ones, so they grow to tens of GB. Drop variants unused for

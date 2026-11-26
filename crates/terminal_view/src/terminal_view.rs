@@ -18,8 +18,8 @@ use editor::{
     ui_scrollbar_settings_from_raw,
 };
 use gpui::{
-    Action, AnyElement, AnyView, App, ClipboardEntry, Corners, DismissEvent, Entity, EntityId,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, FontWeight, Global, Hsla,
+    Action, AnyElement, AnyView, App, Bounds, ClipboardEntry, Corners, DismissEvent, Entity,
+    EntityId, EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, FontWeight, Global, Hsla,
     KeyContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point as GpuiPoint,
     Rems, Render, ScrollEvent, Styled, Subscription, Task, TaskExt, WeakEntity, actions, anchored,
     deferred, div,
@@ -94,6 +94,8 @@ fn viewport_line_for_point(point: Point, display_offset: usize) -> Option<usize>
 }
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
+/// How tall the agent's `Panel` card grows before it scrolls.
+const AGENT_PANEL_MAX_HEIGHT: Pixels = px(480.);
 
 /// Event to transmit the scroll from the element to the view
 #[derive(Clone, Debug, PartialEq)]
@@ -319,6 +321,12 @@ pub struct TerminalView {
     /// The agent's presence when it last changed, to see a turn finish.
     agent_presence: Option<AgentPresence>,
     context_menu: Option<(Entity<ContextMenu>, GpuiPoint<Pixels>, Subscription)>,
+    /// Where the agent's `Panel` card is anchored, set when an `OpenPanel` effect opens it.
+    agent_panel_position: Option<GpuiPoint<Pixels>>,
+    /// Holds focus while the card is open, so Escape closes it.
+    agent_panel_focus: FocusHandle,
+    /// The node that opened the card; a click on it toggles the card instead of dismissing it.
+    agent_panel_opener: Option<Bounds<Pixels>>,
     cursor_shape: CursorShape,
     blink_manager: Entity<BlinkManager>,
     mode: TerminalMode,
@@ -478,6 +486,9 @@ impl TerminalView {
             agent_presence: None,
             focus_handle,
             context_menu: None,
+            agent_panel_position: None,
+            agent_panel_focus: cx.focus_handle(),
+            agent_panel_opener: None,
             cursor_shape,
             blink_manager,
             blinking_terminal_enabled: false,
@@ -773,10 +784,9 @@ impl TerminalView {
             .unwrap_or_else(|| self.terminal().read(cx).title(truncate))
     }
 
-    /// The agent's logo with its status dots: an amber
+    /// The agent's logo with its status dots: a small amber
     /// dot while it works, a pulsing green one while it waits on you (with a check when
-    /// it marked its task done), a blue count of background work, and a turning ring
-    /// while it runs loops.
+    /// it marked its task done), and a turning ring while it runs loops.
     fn agent_icon(&self, agent: &AgentInfo, active: bool, cx: &App) -> AnyElement {
         if let Some(style) = &agent.icon_style {
             return self.render_custom_agent_icon(agent, style, active, cx);
@@ -804,14 +814,14 @@ impl TerminalView {
                 ))
             })
             .when(status.presence == AgentPresence::Busy, |this| {
-                this.child(status_dot(dot_corner(), 10., theme_status.warning))
+                this.child(status_dot(dot_corner(), 6., theme_status.warning))
             })
             .when(green, |this| {
                 let urgent = self.has_idle_attention(cx);
                 let green_dot = if done {
-                    status_check_dot(dot_corner(), 12., theme_status.success, on_dot)
+                    status_check_dot(dot_corner(), 10., theme_status.success, on_dot)
                 } else {
-                    status_dot(dot_corner(), 12., theme_status.success)
+                    status_dot(dot_corner(), 8., theme_status.success)
                 };
                 if done && active {
                     this.child(green_dot)
@@ -819,14 +829,6 @@ impl TerminalView {
                     let period = if urgent { 320 } else { 700 };
                     this.child(pulsing(green_dot, format!("agent-idle-{id}"), period))
                 }
-            })
-            .when(status.background > 0, |this| {
-                this.child(status_pill(
-                    icon_overlay_div(AgentIconOverlayPosition::TopLeft, -2.),
-                    status.background.to_string().into(),
-                    theme_status.info,
-                    on_dot,
-                ))
             })
             .when(!badge_looks.is_empty(), |this| {
                 this.child(badge_row(&badge_looks, cx))
@@ -924,7 +926,6 @@ impl TerminalView {
         let extra = [
             agent.badges.done.then(|| "Task done".to_owned()),
             agent_status_label(&agent),
-            agent.badges.link.clone(),
         ]
         .into_iter()
         .flatten()
@@ -1345,19 +1346,6 @@ impl TerminalView {
         true
     }
 
-    /// Opens what a finished agent left: a URL in the browser, a file in Zed.
-    fn agent_link_button(&self, link: String) -> AnyElement {
-        let workspace = self.workspace.clone();
-        IconButton::new(
-            ElementId::Name(format!("agent-link-{}", self.terminal.entity_id()).into()),
-            IconName::ArrowUpRight,
-        )
-        .icon_size(IconSize::XSmall)
-        .tooltip(Tooltip::text(format!("Open {link}")))
-        .on_click(move |_, window, cx| open_agent_link(&workspace, &link, window, cx))
-        .into_any_element()
-    }
-
     /// Draws the extension's view for `slot`, with its clicks handed back to the extension.
     fn agent_view(&self, slot: AgentViewSlot, agent: &AgentInfo, cx: &App) -> Option<AnyElement> {
         let nodes = agent.views.get(&slot)?;
@@ -1373,10 +1361,10 @@ impl TerminalView {
 
     fn view_action_handler(&self, slot: AgentViewSlot) -> ViewActionHandler {
         let terminal_view = self.self_handle.clone();
-        Rc::new(move |action, position, window, cx| {
+        Rc::new(move |action, position, bounds, window, cx| {
             terminal_view
                 .update(cx, |this, cx| {
-                    this.run_view_action(slot, action, position, window, cx)
+                    this.run_view_action(slot, action, position, bounds, window, cx)
                 })
                 .ok();
         })
@@ -1411,6 +1399,7 @@ impl TerminalView {
         slot: AgentViewSlot,
         action: SharedString,
         position: GpuiPoint<Pixels>,
+        bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1423,7 +1412,7 @@ impl TerminalView {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
-                this.apply_view_effect(slot, effect, position, window, cx)
+                this.apply_view_effect(slot, effect, position, bounds, window, cx)
             })
             .ok();
         })
@@ -1435,6 +1424,7 @@ impl TerminalView {
         slot: AgentViewSlot,
         effect: AgentViewEffect,
         position: GpuiPoint<Pixels>,
+        bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1451,7 +1441,105 @@ impl TerminalView {
             AgentViewEffect::Refresh => self
                 .terminal
                 .update(cx, |terminal, cx| terminal.refresh_agent_views(cx)),
+            AgentViewEffect::OpenPanel => self.toggle_agent_panel(position, bounds, window, cx),
         }
+    }
+
+    /// Opens the extension's `Panel` view as a card under the clicked node, or closes it
+    /// when open.
+    fn toggle_agent_panel(
+        &mut self,
+        position: GpuiPoint<Pixels>,
+        opener: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal.read(cx).agent_panel_open() {
+            self.close_agent_panel(window, cx);
+            return;
+        }
+        self.agent_panel_opener = Some(opener);
+        self.agent_panel_position = Some(GpuiPoint {
+            x: position.x,
+            y: position.y + px(8.),
+        });
+        self.terminal
+            .update(cx, |terminal, cx| terminal.set_agent_panel_open(true, cx));
+        window.focus(&self.agent_panel_focus, cx);
+        cx.notify();
+    }
+
+    fn close_agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_panel_position = None;
+        self.agent_panel_opener = None;
+        self.terminal
+            .update(cx, |terminal, cx| terminal.set_agent_panel_open(false, cx));
+        if self.agent_panel_focus.is_focused(window) {
+            cx.focus_self(window);
+        }
+        cx.notify();
+    }
+
+    /// The `Panel` view's card while it is open: it keeps its place until a click outside
+    /// it or Escape, and scrolls when it is taller than [`AGENT_PANEL_MAX_HEIGHT`].
+    fn agent_panel_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (open, agent) = {
+            let terminal = self.terminal.read(cx);
+            (terminal.agent_panel_open(), terminal.agent())
+        };
+        let position = self.agent_panel_position.filter(|_| open)?;
+        let nodes = agent?.views.get(&AgentViewSlot::Panel)?.clone();
+        let id = format!(
+            "agent-view-{}-{:?}",
+            self.terminal.entity_id(),
+            AgentViewSlot::Panel
+        );
+        let content = render_agent_view(
+            &nodes,
+            id.clone().into(),
+            Some(self.view_action_handler(AgentViewSlot::Panel)),
+            None,
+            cx,
+        );
+        let colors = cx.theme().colors();
+        let card =
+            view_card()
+                .id(ElementId::Name(format!("{id}-card").into()))
+                .track_focus(&self.agent_panel_focus)
+                .key_context("AgentPanel")
+                .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                    this.close_agent_panel(window, cx)
+                }))
+                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // A press on the node that opened the card is left to its click, which
+                    // toggles the card.
+                    let on_opener = this
+                        .agent_panel_opener
+                        .is_some_and(|opener| opener.contains(&event.position));
+                    if !on_opener {
+                        this.close_agent_panel(window, cx);
+                    }
+                }))
+                .occlude()
+                .max_h(AGENT_PANEL_MAX_HEIGHT)
+                .overflow_y_scroll()
+                .p_2()
+                .bg(colors.elevated_surface_background)
+                .border_1()
+                .border_color(colors.border_variant)
+                .rounded_md()
+                .shadow_md()
+                .child(content);
+        Some(
+            deferred(
+                anchored()
+                    .position(position)
+                    .anchor(gpui::Anchor::TopLeft)
+                    .child(card),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     fn type_view_text(&mut self, text: String, cx: &mut Context<Self>) {
@@ -1496,7 +1584,14 @@ impl TerminalView {
                 menu = menu.item(entry.handler(move |window, cx| {
                     terminal_view
                         .update(cx, |this, cx| {
-                            this.run_view_action(slot, action.clone(), position, window, cx)
+                            this.run_view_action(
+                                slot,
+                                action.clone(),
+                                position,
+                                Bounds::default(),
+                                window,
+                                cx,
+                            )
                         })
                         .ok();
                 }));
@@ -2560,6 +2655,7 @@ impl Render for TerminalView {
                 )
                 .with_priority(1)
             }))
+            .children(self.agent_panel_card(cx))
     }
 }
 
@@ -2635,7 +2731,6 @@ impl Item for TerminalView {
             _ => Icon::new(icon).color(icon_color).into_any_element(),
         };
         let has_agent = agent.is_some();
-        let badges = agent.map(|agent| agent.badges).unwrap_or_default();
 
         let self_handle = self.self_handle.clone();
         let terminal_entity = self.terminal.clone();
@@ -2715,9 +2810,6 @@ impl Item for TerminalView {
                             )
                         }),
                 )
-            })
-            .when_some(badges.link, |this, link| {
-                this.child(self.agent_link_button(link))
             })
             .into_any()
     }
@@ -2812,7 +2904,6 @@ impl Item for TerminalView {
                                 let new_pane = terminal_panel::new_terminal_pane(
                                     workspace, project, is_zoomed, window, cx,
                                 );
-                                terminal_panel.apply_tab_bar_buttons(&new_pane, cx);
                                 terminal_panel.center.split(
                                     &this_pane,
                                     &new_pane,

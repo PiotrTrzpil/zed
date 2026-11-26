@@ -979,7 +979,6 @@ impl From<terminal_agent::TerminalAgentConversation> for extension::TerminalAgen
             last_input: value.last_input,
             badges: value.badges,
             done: value.done,
-            link: value.link,
             details: value.details.into_iter().map(Into::into).collect(),
         }
     }
@@ -1082,7 +1081,17 @@ impl From<terminal_agent::TerminalIconStyle> for extension::TerminalIconStyle {
             overlays: value.overlays.into_iter().map(Into::into).collect(),
             badges: value.badges.into_iter().map(Into::into).collect(),
             done: value.done,
-            link: value.link,
+        }
+    }
+}
+
+impl From<extension::TerminalAgentProcess> for terminal_agent::TerminalAgentProcess {
+    fn from(value: extension::TerminalAgentProcess) -> Self {
+        Self {
+            pid: value.pid,
+            argv: value.argv,
+            env: value.env,
+            open_files: value.open_files,
         }
     }
 }
@@ -1094,6 +1103,7 @@ impl From<extension::TerminalViewSlot> for terminal_agent::TerminalViewSlot {
             extension::TerminalViewSlot::Header => Self::Header,
             extension::TerminalViewSlot::Peek => Self::Peek,
             extension::TerminalViewSlot::HeaderPeek => Self::HeaderPeek,
+            extension::TerminalViewSlot::Panel => Self::Panel,
         }
     }
 }
@@ -1105,6 +1115,7 @@ impl From<terminal_agent::TerminalViewSlot> for extension::TerminalViewSlot {
             terminal_agent::TerminalViewSlot::Header => Self::Header,
             terminal_agent::TerminalViewSlot::Peek => Self::Peek,
             terminal_agent::TerminalViewSlot::HeaderPeek => Self::HeaderPeek,
+            terminal_agent::TerminalViewSlot::Panel => Self::Panel,
         }
     }
 }
@@ -1222,6 +1233,7 @@ impl From<terminal_agent::TerminalViewEffect> for extension::TerminalViewEffect 
                 Self::Menu(items.into_iter().map(Into::into).collect())
             }
             terminal_agent::TerminalViewEffect::Refresh => Self::Refresh,
+            terminal_agent::TerminalViewEffect::OpenPanel => Self::OpenPanel,
         }
     }
 }

@@ -14,13 +14,15 @@ use std::{
 };
 
 use collections::{HashMap, HashSet};
-use futures::future::BoxFuture;
+use futures::{channel::mpsc, future::BoxFuture};
 use gpui::SharedString;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 mod caret;
 mod view;
+
+use crate::agent_process::{AgentProcess, ProcessWants};
 
 pub use caret::*;
 pub use view::*;
@@ -39,6 +41,9 @@ pub(crate) const IDLE_HOLD: Duration = Duration::from_millis(300);
 const PROJECT_FILE_MAX_BYTES: u64 = 256 * 1024;
 
 pub(crate) const QUIET_REFRESH: Duration = Duration::from_secs(10);
+/// How long terminals wait after an extension registers or leaves before reading their
+/// agent again, so one reload of several extensions costs one read.
+pub(crate) const REGISTRY_SETTLE: Duration = Duration::from_millis(100);
 
 fn intern_str(value: &str) -> &'static str {
     static INTERNED: LazyLock<RwLock<HashSet<&'static str>>> =
@@ -146,8 +151,6 @@ pub struct Conversation {
     pub badges: Vec<String>,
     /// Whether the agent marked its current task as done.
     pub done: Option<bool>,
-    /// Optional file path or URL associated with the finished task.
-    pub link: Option<String>,
     /// Extra facts about the conversation for the tab's hover peek, in order.
     pub details: Vec<AgentDetailSection>,
 }
@@ -242,7 +245,6 @@ pub struct AgentIconStyle {
     pub overlays: Vec<AgentIconOverlay>,
     pub badges: Vec<AgentBadgeStyle>,
     pub done: Option<bool>,
-    pub link: Option<String>,
 }
 
 /// Metadata declared for a terminal coding agent in `extension.toml`.
@@ -255,6 +257,9 @@ pub struct TerminalAgentDescriptor {
     pub launches: Vec<AgentLaunch>,
     /// Files the agent reads from its working directory, passed to its conversation reads.
     pub project_files: Vec<String>,
+    /// The environment variables and open files its extension reads from the agent's
+    /// processes; nothing is read when empty.
+    pub process_wants: ProcessWants,
 }
 
 /// A file the agent reads from its working directory, with its text.
@@ -331,7 +336,28 @@ impl TerminalAgentDescriptor {
                 })
                 .collect(),
             project_files: Vec::new(),
+            process_wants: ProcessWants::default(),
         }
+    }
+
+    /// Sets what the agent's extension reads from its processes: the variables named in
+    /// `process_env`, and the open files under `read_dirs` when `open_files` is on.
+    pub fn with_process_wants(
+        mut self,
+        process_env: Vec<String>,
+        read_dirs: Vec<PathBuf>,
+        open_files: bool,
+    ) -> Self {
+        self.process_wants = ProcessWants {
+            env: process_env
+                .into_iter()
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .collect(),
+            read_dirs,
+            open_files,
+        };
+        self
     }
 
     pub fn with_project_files(mut self, project_files: Vec<String>) -> Self {
@@ -372,9 +398,10 @@ pub trait TerminalAgentExtensionProvider: Send + Sync + 'static {
         kind: AgentKind,
         pid: u32,
         project_files: Vec<AgentFile>,
+        processes: Vec<AgentProcess>,
     ) -> BoxFuture<'static, Option<Conversation>>;
 
-    fn agent_handoff(&self, kind: AgentKind, pid: u32) -> BoxFuture<'static, Option<String>>;
+    fn agent_handoff(&self, context: AgentViewContext) -> BoxFuture<'static, Option<String>>;
 
     fn style_agent_icon(
         &self,
@@ -418,6 +445,16 @@ struct TerminalAgentRegistryState {
 static TERMINAL_AGENT_REGISTRY: LazyLock<RwLock<TerminalAgentRegistryState>> =
     LazyLock::new(|| RwLock::new(TerminalAgentRegistryState::default()));
 
+/// Told after each extension registers or leaves, by [`TerminalAgentRegistry::watch`].
+static REGISTRY_WATCHERS: LazyLock<parking_lot::Mutex<Vec<mpsc::UnboundedSender<()>>>> =
+    LazyLock::new(Default::default);
+
+fn notify_registry_watchers() {
+    REGISTRY_WATCHERS
+        .lock()
+        .retain(|watcher| watcher.unbounded_send(()).is_ok());
+}
+
 /// Global registry of WASM extensions that detect, inspect, or style terminal coding agents.
 pub struct TerminalAgentRegistry;
 
@@ -436,6 +473,8 @@ impl TerminalAgentRegistry {
             provider,
             descriptors,
         });
+        drop(state);
+        notify_registry_watchers();
     }
 
     pub fn unregister_extension(extension_id: &str) {
@@ -443,6 +482,17 @@ impl TerminalAgentRegistry {
         state
             .extensions
             .retain(|entry| entry.extension_id.as_ref() != extension_id);
+        drop(state);
+        notify_registry_watchers();
+    }
+
+    /// Yields after each extension registers or leaves. Terminals read their agent
+    /// before the extensions load at startup, and while one reloads, so they read it
+    /// again on a change instead of keeping what they found without it.
+    pub fn watch() -> mpsc::UnboundedReceiver<()> {
+        let (tx, rx) = mpsc::unbounded();
+        REGISTRY_WATCHERS.lock().push(tx);
+        rx
     }
 
     pub fn has_extensions() -> bool {
@@ -511,6 +561,21 @@ impl TerminalAgentRegistry {
         files
     }
 
+    /// What the extensions declaring `kind` read from its processes, merged.
+    pub fn process_wants(kind: AgentKind) -> ProcessWants {
+        let state = TERMINAL_AGENT_REGISTRY.read();
+        let mut wants = ProcessWants::default();
+        for descriptor in state
+            .extensions
+            .iter()
+            .flat_map(|extension| &extension.descriptors)
+            .filter(|descriptor| descriptor.kind == kind)
+        {
+            wants.merge(&descriptor.process_wants);
+        }
+        wants
+    }
+
     pub fn launches() -> Vec<AgentLaunch> {
         let state = TERMINAL_AGENT_REGISTRY.read();
         state
@@ -570,10 +635,11 @@ impl TerminalAgentRegistry {
         kind: AgentKind,
         pid: u32,
         project_files: Vec<AgentFile>,
+        processes: Vec<AgentProcess>,
     ) -> Option<Conversation> {
         for provider in Self::providers() {
             if let Some(conversation) = provider
-                .agent_conversation(kind, pid, project_files.clone())
+                .agent_conversation(kind, pid, project_files.clone(), processes.clone())
                 .await
             {
                 return Some(conversation);
@@ -583,9 +649,9 @@ impl TerminalAgentRegistry {
     }
 
     /// A prompt that starts a new agent session carrying on from this one.
-    pub async fn agent_handoff(kind: AgentKind, pid: u32) -> Option<String> {
+    pub async fn agent_handoff(context: AgentViewContext) -> Option<String> {
         for provider in Self::providers() {
-            if let Some(handoff) = provider.agent_handoff(kind, pid).await {
+            if let Some(handoff) = provider.agent_handoff(context.clone()).await {
                 return Some(handoff);
             }
         }
@@ -723,9 +789,6 @@ pub(crate) struct BadgeFile {
     /// The agent finished its task and expects nothing more.
     #[serde(default)]
     pub(crate) done: bool,
-    /// A file or URL with what the finished task changed.
-    #[serde(default)]
-    pub(crate) link: String,
 }
 
 /// Small labels an agent pins on its tab: what it works on, and whether it is done.
@@ -733,8 +796,6 @@ pub(crate) struct BadgeFile {
 pub struct AgentBadges {
     pub names: Vec<String>,
     pub done: bool,
-    /// A file path or URL to open, set only with `done`.
-    pub link: Option<String>,
 }
 
 /// The agent in a terminal's foreground, as its tab shows it.
@@ -776,7 +837,6 @@ pub(crate) struct AgentTracker {
     pub(crate) session_id: Option<String>,
     pub(crate) conversation_badges: Vec<String>,
     pub(crate) conversation_done: Option<bool>,
-    pub(crate) conversation_link: Option<String>,
     pub(crate) scan_task: Option<gpui::Task<()>>,
     pub(crate) title_task: Option<gpui::Task<()>>,
     pub(crate) title_read_at: Option<Instant>,
@@ -791,6 +851,8 @@ pub(crate) struct AgentTracker {
     /// Sanitized views by slot, drawn again with the icon style.
     pub(crate) views: HashMap<AgentViewSlot, Arc<[AgentViewNode]>>,
     pub(crate) views_task: Option<gpui::Task<()>>,
+    /// Whether the `Panel` view is open, which is the only time it is drawn.
+    pub(crate) panel_open: bool,
     /// Each laid-out slot's width bucket, from [`view_width_bucket`].
     pub(crate) view_widths: HashMap<AgentViewSlot, u32>,
     /// Whether the terminal has focus, for the views' context.
@@ -800,6 +862,8 @@ pub(crate) struct AgentTracker {
     pub(crate) caret_task: Option<gpui::Task<()>>,
     /// Asks for the caret style again after its `recheck`.
     pub(crate) caret_recheck_task: Option<gpui::Task<()>>,
+    /// Reads the agent again after the registered extensions change.
+    pub(crate) registry_task: Option<gpui::Task<()>>,
 }
 
 impl AgentTracker {
@@ -844,6 +908,7 @@ impl AgentTracker {
     pub(crate) fn clear_views(&mut self) {
         self.views.clear();
         self.views_task = None;
+        self.panel_open = false;
         self.clear_caret();
     }
 
@@ -872,30 +937,13 @@ impl AgentTracker {
         } else {
             self.conversation_done.unwrap_or(false)
         };
-        let link = if file_owned && file.done && !file.link.is_empty() {
-            Some(file.link.clone())
-        } else if done {
-            self.conversation_link
-                .clone()
-                .filter(|link| !link.is_empty())
-        } else {
-            None
-        };
-        AgentBadges { names, done, link }
+        AgentBadges { names, done }
     }
 
     pub(crate) fn shown_badges(&self) -> AgentBadges {
         let mut badges = self.base_badges();
-        if let Some(style) = &self.icon_style {
-            if let Some(done) = style.done {
-                badges.done = done;
-            }
-            if let Some(link) = &style.link {
-                badges.link = Some(link.clone()).filter(|link| !link.is_empty());
-            }
-            if !badges.done {
-                badges.link = None;
-            }
+        if let Some(done) = self.icon_style.as_ref().and_then(|style| style.done) {
+            badges.done = done;
         }
         badges
     }
@@ -1001,11 +1049,12 @@ mod tests {
             _: AgentKind,
             _: u32,
             _: Vec<AgentFile>,
+            _: Vec<AgentProcess>,
         ) -> BoxFuture<'static, Option<Conversation>> {
             Box::pin(async { None })
         }
 
-        fn agent_handoff(&self, _: AgentKind, _: u32) -> BoxFuture<'static, Option<String>> {
+        fn agent_handoff(&self, _: AgentViewContext) -> BoxFuture<'static, Option<String>> {
             Box::pin(async { None })
         }
 
@@ -1149,7 +1198,6 @@ mod tests {
                 ancestors: vec![4210, 4200, 1000],
                 session: String::new(),
                 done: true,
-                link: "/tmp/out.rs".to_owned(),
             },
             ..AgentTracker::default()
         };
@@ -1158,20 +1206,17 @@ mod tests {
             AgentBadges {
                 names: vec!["refactor".to_owned()],
                 done: true,
-                link: Some("/tmp/out.rs".to_owned()),
             }
         );
 
         tracker.badges = BadgeFile::default();
         tracker.conversation_badges = vec!["tests".to_owned()];
         tracker.conversation_done = Some(true);
-        tracker.conversation_link = Some("https://example.com".to_owned());
         assert_eq!(
             tracker.shown_badges(),
             AgentBadges {
                 names: vec!["tests".to_owned()],
                 done: true,
-                link: Some("https://example.com".to_owned()),
             }
         );
     }

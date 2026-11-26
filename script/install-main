@@ -14,6 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source script/lib/external-target.sh
+source script/lib/low-priority.sh
 
 clean=0
 clean_all=0
@@ -73,9 +74,9 @@ fi
 export ZED_RELEASE_CHANNEL=stable
 
 echo "Building Zed (optimized; a fresh build takes a while)..."
-cargo rustc --profile app --package zed --bin zed --target "$triple" \
+low_priority cargo rustc --profile app --package zed --bin zed --target "$triple" \
     -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
-cargo build --profile app --package cli --target "$triple"
+low_priority cargo build --profile app --package cli --target "$triple"
 
 echo "Creating the app bundle..."
 # cargo bundle reads [package.metadata.bundle]; the stable app's is bundle-stable.
@@ -83,7 +84,7 @@ manifest=crates/zed/Cargo.toml
 cp "$manifest" "$manifest.install-main"
 trap 'mv "$manifest.install-main" "$manifest"' EXIT
 sed -i '' 's/package.metadata.bundle-stable/package.metadata.bundle/' "$manifest"
-app_path=$(cd crates/zed && cargo bundle --profile app --target "$triple" --select-workspace-root | xargs)
+app_path=$(cd crates/zed && low_priority cargo bundle --profile app --target "$triple" --select-workspace-root | xargs)
 mv "$manifest.install-main" "$manifest"
 trap - EXIT
 
