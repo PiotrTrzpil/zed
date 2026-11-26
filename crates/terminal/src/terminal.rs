@@ -3,6 +3,7 @@ pub mod agent_process;
 mod mappings;
 
 mod alacritty;
+pub mod progress;
 mod pty_info;
 pub mod terminal_settings;
 
@@ -673,6 +674,8 @@ pub enum Event {
     /// The agent in the foreground, its status or its conversation title changed.
     AgentChanged,
     BreadcrumbsChanged,
+    /// The progress the foreground program reports (`OSC 9;4`) changed.
+    ProgressChanged,
     OutputReplaced,
     CloseTerminal,
     Bell,
@@ -740,6 +743,7 @@ pub(crate) enum TerminalBackendEvent {
     Bell,
     Exit,
     ChildExit(ExitStatus),
+    Progress(progress::ProgressReport),
 }
 
 impl fmt::Debug for TerminalBackendEvent {
@@ -758,6 +762,7 @@ impl fmt::Debug for TerminalBackendEvent {
             Self::Bell => f.write_str("Bell"),
             Self::Exit => f.write_str("Exit"),
             Self::ChildExit(status) => write!(f, "ChildExit({status})"),
+            Self::Progress(report) => write!(f, "Progress({report:?})"),
         }
     }
 }
@@ -1074,6 +1079,7 @@ impl TerminalBuilder {
                 window_id,
             },
             child_exited: None,
+            progress: None,
             keyboard_input_sent: false,
             agent: Default::default(),
             init_command_startup_marker: None,
@@ -1377,6 +1383,7 @@ impl TerminalBuilder {
                     window_id,
                 },
                 child_exited: None,
+                progress: None,
                 keyboard_input_sent: false,
                 agent: agent::AgentTracker {
                     badges_path,
@@ -1593,6 +1600,7 @@ pub struct Terminal {
     template: CopyTemplate,
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
+    progress: Option<progress::TerminalProgress>,
     keyboard_input_sent: bool,
     agent: agent::AgentTracker,
     init_command_startup_marker: Option<String>,
@@ -1733,7 +1741,10 @@ impl Terminal {
                     cx.emit(Event::Bell);
                 }
             }
-            TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
+            TerminalBackendEvent::Exit => {
+                self.set_progress(None, cx);
+                self.register_task_finished(None, cx);
+            }
             TerminalBackendEvent::MouseCursorDirty => {
                 //NOOP, Handled in render
             }
@@ -1761,8 +1772,16 @@ impl Terminal {
                 self.write_to_pty(format(color).into_bytes());
             }
             TerminalBackendEvent::ChildExit(exit_status) => {
+                self.set_progress(None, cx);
                 self.register_task_finished(Some(exit_status), cx);
             }
+            TerminalBackendEvent::Progress(report) => self.set_progress(
+                match report {
+                    progress::ProgressReport::Set(progress) => Some(progress),
+                    progress::ProgressReport::Clear => None,
+                },
+                cx,
+            ),
         }
     }
 
@@ -3212,6 +3231,35 @@ impl Terminal {
     }
 
     /// The coding agent an extension detected in the foreground, if any.
+    /// The progress the foreground program last reported, until it clears it, the shell is
+    /// back in the foreground or the terminal's process exits.
+    pub fn progress(&self) -> Option<progress::TerminalProgress> {
+        self.progress
+    }
+
+    fn set_progress(
+        &mut self,
+        progress: Option<progress::TerminalProgress>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.progress != progress {
+            self.progress = progress;
+            cx.emit(Event::ProgressChanged);
+        }
+    }
+
+    /// A program that is stopped or killed can't clear its progress, so the shell coming back
+    /// to the foreground does.
+    pub(crate) fn foreground_process_changed(&mut self, cx: &mut Context<Self>) {
+        let TerminalType::Pty { info, .. } = &self.terminal_type else {
+            return;
+        };
+        let foreground = info.current.read().as_ref().map(|process| process.pid);
+        if foreground.is_some() && foreground == Some(info.shell_pid()) {
+            self.set_progress(None, cx);
+        }
+    }
+
     pub fn agent(&self) -> Option<agent::AgentInfo> {
         self.agent.info()
     }

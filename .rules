@@ -188,3 +188,9 @@ Rules emerge from validated patterns, not one-off observations. The workflow is:
 1. Agent notes a pattern during a session.
 2. Team validates the pattern in code review.
 3. A dedicated commit adds the rule with context on *why* it exists.
+
+# Experimental Zed build
+
+* The experimental build runs as `/Volumes/M2Drive/zed/target/debug/zed --user-data-dir ~/.zed-experimental`. Its extensions live in `~/.zed-experimental/extensions`, and `installed/unified` is a symlink to `~/Code/Scripts/new-mac-setup/configs/zed/extension`.
+* It has no log folder under `~/.zed-experimental`. It logs to `~/Library/Logs/Zed/Zed.log`, the same file the main Zed uses (see `paths::log_file`), so tell the two apart by timestamp and by process start time from `ps -axo pid,lstart,command`.
+* `extension_host` load and reload lines are not guaranteed to show up there for the experimental build. To check that it runs the latest extension, compare the process start time with the mtime of `extension.wasm`.

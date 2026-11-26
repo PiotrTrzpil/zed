@@ -2240,6 +2240,7 @@ impl AgentPanel {
                 TerminalEvent::AgentChanged
                 | TerminalEvent::BlinkChanged(_)
                 | TerminalEvent::OutputReplaced
+                | TerminalEvent::ProgressChanged
                 | TerminalEvent::SelectionsChanged
                 | TerminalEvent::NewNavigationTarget(_)
                 | TerminalEvent::Open(_) => {}

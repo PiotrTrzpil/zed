@@ -2,6 +2,7 @@ mod agent_view;
 mod badges;
 mod caret_warning;
 mod persistence;
+mod tab_progress;
 pub mod terminal_element;
 pub mod terminal_panel;
 mod terminal_path_like_target;
@@ -2321,6 +2322,11 @@ fn subscribe_for_terminal_events(
                     cx.emit(ItemEvent::UpdateTab);
                 }
 
+                Event::ProgressChanged => {
+                    cx.emit(ItemEvent::UpdateTab);
+                    cx.notify();
+                }
+
                 Event::AgentChanged => {
                     let presence = terminal.read(cx).agent().map(|agent| agent.status.presence);
                     if presence.is_some() {
@@ -2731,6 +2737,7 @@ impl Item for TerminalView {
             _ => Icon::new(icon).color(icon_color).into_any_element(),
         };
         let has_agent = agent.is_some();
+        let progress = terminal.progress();
 
         let self_handle = self.self_handle.clone();
         let terminal_entity = self.terminal.clone();
@@ -2810,6 +2817,9 @@ impl Item for TerminalView {
                             )
                         }),
                 )
+            })
+            .when_some(progress, |this, progress| {
+                this.child(tab_progress::tab_progress_bar(progress, cx))
             })
             .into_any()
     }

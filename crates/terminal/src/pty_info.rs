@@ -230,6 +230,7 @@ impl PtyProcessInfo {
                     if let Some(cwd) = new_cwd {
                         terminal.record_cwd_change(cwd);
                     }
+                    terminal.foreground_process_changed(cx);
                     cx.emit(Event::TitleChanged);
                 })
                 .ok();
@@ -242,6 +243,11 @@ impl PtyProcessInfo {
 
     pub(crate) fn pid(&self) -> Option<Pid> {
         self.pid_getter.pid()
+    }
+
+    /// The process the PTY started, usually the shell.
+    pub(crate) fn shell_pid(&self) -> Pid {
+        self.pid_getter.fallback_pid()
     }
 }
 

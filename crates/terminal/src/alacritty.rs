@@ -44,6 +44,9 @@ use crate::{
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
+#[cfg(unix)]
+use crate::progress::ProgressScanner;
+
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 
 pub(super) type AlacrittyPty = tty::Pty;
@@ -217,6 +220,8 @@ pub(super) fn spawn_event_loop(
     pty: AlacrittyPty,
     drain_on_exit: bool,
 ) -> Result<PtySender> {
+    #[cfg(unix)]
+    let pty = ProgressTapPty::new(pty, events_tx.clone())?;
     let event_loop = EventLoop::new(
         term,
         ZedListener {
@@ -234,6 +239,104 @@ pub(super) fn spawn_event_loop(
     Ok(PtySender {
         notifier: Notifier(pty_tx),
     })
+}
+
+/// The PTY with its output read through a [`ProgressScanner`], since vte drops the
+/// `OSC 9;4` progress reports. Reads a duplicate of the PTY's descriptor, so the event
+/// loop's polling and writes still go to the PTY itself.
+#[cfg(unix)]
+struct ProgressTapPty {
+    pty: AlacrittyPty,
+    reader: ProgressTap,
+}
+
+#[cfg(unix)]
+struct ProgressTap {
+    file: std::fs::File,
+    scanner: ProgressScanner,
+    events_tx: UnboundedSender<PtyEvent>,
+}
+
+#[cfg(unix)]
+impl ProgressTapPty {
+    fn new(pty: AlacrittyPty, events_tx: UnboundedSender<PtyEvent>) -> Result<Self> {
+        let file = pty
+            .file()
+            .try_clone()
+            .context("failed to duplicate the PTY descriptor")?;
+        Ok(Self {
+            pty,
+            reader: ProgressTap {
+                file,
+                scanner: ProgressScanner::default(),
+                events_tx,
+            },
+        })
+    }
+}
+
+#[cfg(unix)]
+impl io::Read for ProgressTap {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buf)?;
+        if let Some(report) = self.scanner.feed(&buf[..read]) {
+            self.events_tx
+                .unbounded_send(PtyEvent::Event(TerminalBackendEvent::Progress(report), 0))
+                .ok();
+        }
+        Ok(read)
+    }
+}
+
+#[cfg(unix)]
+impl tty::EventedReadWrite for ProgressTapPty {
+    type Reader = ProgressTap;
+    type Writer = <AlacrittyPty as tty::EventedReadWrite>::Writer;
+
+    unsafe fn register(
+        &mut self,
+        poller: &Arc<polling::Poller>,
+        interest: polling::Event,
+        mode: polling::PollMode,
+    ) -> io::Result<()> {
+        // SAFETY: the PTY is owned by self, so its sources outlive the registration like the caller's.
+        unsafe { self.pty.register(poller, interest, mode) }
+    }
+
+    fn reregister(
+        &mut self,
+        poller: &Arc<polling::Poller>,
+        interest: polling::Event,
+        mode: polling::PollMode,
+    ) -> io::Result<()> {
+        self.pty.reregister(poller, interest, mode)
+    }
+
+    fn deregister(&mut self, poller: &Arc<polling::Poller>) -> io::Result<()> {
+        self.pty.deregister(poller)
+    }
+
+    fn reader(&mut self) -> &mut ProgressTap {
+        &mut self.reader
+    }
+
+    fn writer(&mut self) -> &mut Self::Writer {
+        self.pty.writer()
+    }
+}
+
+#[cfg(unix)]
+impl tty::EventedPty for ProgressTapPty {
+    fn next_child_event(&mut self) -> Option<tty::ChildEvent> {
+        self.pty.next_child_event()
+    }
+}
+
+#[cfg(unix)]
+impl alacritty_terminal::event::OnResize for ProgressTapPty {
+    fn on_resize(&mut self, window_size: WindowSize) {
+        self.pty.on_resize(window_size)
+    }
 }
 
 pub(super) fn resize(term: &mut AlacrittyTerm, bounds: TerminalBounds) {
