@@ -45,6 +45,11 @@ pub(crate) const QUIET_REFRESH: Duration = Duration::from_secs(10);
 /// agent again, so one reload of several extensions costs one read.
 pub(crate) const REGISTRY_SETTLE: Duration = Duration::from_millis(100);
 
+/// How many times a handoff prompt is asked for before a miss is shown, and the wait
+/// between asks; an extension reload settles within [`REGISTRY_SETTLE`].
+pub(crate) const HANDOFF_ATTEMPTS: u32 = 3;
+pub(crate) const HANDOFF_RETRY_DELAY: Duration = Duration::from_millis(250);
+
 fn intern_str(value: &str) -> &'static str {
     static INTERNED: LazyLock<RwLock<HashSet<&'static str>>> =
         LazyLock::new(|| RwLock::new(HashSet::default()));
@@ -401,7 +406,11 @@ pub trait TerminalAgentExtensionProvider: Send + Sync + 'static {
         processes: Vec<AgentProcess>,
     ) -> BoxFuture<'static, Option<Conversation>>;
 
-    fn agent_handoff(&self, context: AgentViewContext) -> BoxFuture<'static, Option<String>>;
+    /// `Ok(None)` when the agent has no conversation to hand off.
+    fn agent_handoff(
+        &self,
+        context: AgentViewContext,
+    ) -> BoxFuture<'static, anyhow::Result<Option<String>>>;
 
     fn style_agent_icon(
         &self,
@@ -648,14 +657,18 @@ impl TerminalAgentRegistry {
         None
     }
 
-    /// A prompt that starts a new agent session carrying on from this one.
-    pub async fn agent_handoff(context: AgentViewContext) -> Option<String> {
+    /// A prompt that starts a new agent session carrying on from this one: `Ok(None)` when
+    /// no provider has one, and the last error when a provider failed and none had one.
+    pub async fn agent_handoff(context: AgentViewContext) -> anyhow::Result<Option<String>> {
+        let mut failure = None;
         for provider in Self::providers() {
-            if let Some(handoff) = provider.agent_handoff(context.clone()).await {
-                return Some(handoff);
+            match provider.agent_handoff(context.clone()).await {
+                Ok(Some(handoff)) => return Ok(Some(handoff)),
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
             }
         }
-        None
+        failure.map_or(Ok(None), Err)
     }
 
     pub async fn style_agent_icon(
@@ -885,9 +898,34 @@ impl AgentTracker {
 
     /// What the agent's extension is told when it draws `slot` or handles a click in it.
     pub(crate) fn view_context(&self, slot: AgentViewSlot) -> Option<AgentViewContext> {
-        let status = self.hold.shown()?;
+        Some(self.context_for(self.hold.shown()?, slot))
+    }
+
+    /// The context a handoff is asked with. The status on show can lag the terminal: it is
+    /// cleared while another program holds the foreground, and the pid is unset until a
+    /// scan commits one. Then the agent `foreground` found in the terminal stands in.
+    pub(crate) fn handoff_context(
+        &self,
+        foreground: Option<(AgentKind, u32)>,
+    ) -> Option<AgentViewContext> {
+        let status = self
+            .hold
+            .shown()
+            .or_else(|| foreground.map(|(kind, _)| AgentStatus::new(kind, AgentPresence::Empty)))?;
+        let mut context = self.context_for(status, AgentViewSlot::Tab);
+        if context.pid.is_none() {
+            context.pid = foreground
+                .filter(|(kind, _)| *kind == status.kind)
+                .map(|(_, pid)| pid);
+        }
+        // No slot is drawn for a handoff.
+        context.width_px = 0;
+        Some(context)
+    }
+
+    fn context_for(&self, status: AgentStatus, slot: AgentViewSlot) -> AgentViewContext {
         let badges = self.shown_badges();
-        Some(AgentViewContext {
+        AgentViewContext {
             kind: status.kind,
             pid: self.pid,
             status,
@@ -900,7 +938,7 @@ impl AgentTracker {
                 .get(&slot)
                 .copied()
                 .unwrap_or_else(unmeasured_view_width),
-        })
+        }
     }
 
     /// Drops the views and the caret style, any read of them in flight and the caret's
@@ -1054,8 +1092,11 @@ mod tests {
             Box::pin(async { None })
         }
 
-        fn agent_handoff(&self, _: AgentViewContext) -> BoxFuture<'static, Option<String>> {
-            Box::pin(async { None })
+        fn agent_handoff(
+            &self,
+            _: AgentViewContext,
+        ) -> BoxFuture<'static, anyhow::Result<Option<String>>> {
+            Box::pin(async { Ok(None) })
         }
 
         fn style_agent_icon(
@@ -1168,6 +1209,42 @@ mod tests {
                 AgentKind::from_id("claude"),
                 AgentPresence::Idle
             ))
+        );
+    }
+
+    #[test]
+    fn handoff_context_falls_back_to_the_foreground_agent() {
+        let claude = AgentKind::from_id("claude");
+        let mut tracker = AgentTracker::default();
+        assert_eq!(tracker.handoff_context(None), None);
+        let context = tracker
+            .handoff_context(Some((claude, 4200)))
+            .expect("the foreground agent while none shows");
+        assert_eq!((context.kind, context.pid), (claude, Some(4200)));
+
+        tracker.hold.note(status(AgentPresence::Busy), Instant::now());
+        let context = tracker
+            .handoff_context(Some((claude, 4300)))
+            .expect("the agent on show");
+        assert_eq!(
+            (context.status.presence, context.pid, context.width_px),
+            (AgentPresence::Busy, Some(4300), 0),
+            "the pid is the foreground's until a scan commits one"
+        );
+        assert_eq!(
+            tracker
+                .handoff_context(Some((AgentKind::from_id("grok"), 4400)))
+                .and_then(|context| context.pid),
+            None,
+            "another agent's process"
+        );
+
+        tracker.pid = Some(4200);
+        assert_eq!(
+            tracker
+                .handoff_context(None)
+                .and_then(|context| context.pid),
+            Some(4200)
         );
     }
 

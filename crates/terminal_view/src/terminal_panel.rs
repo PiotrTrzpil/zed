@@ -2318,8 +2318,8 @@ mod tests {
         fn agent_handoff(
             &self,
             _: terminal::agent::AgentViewContext,
-        ) -> futures::future::BoxFuture<'static, Option<String>> {
-            Box::pin(async { None })
+        ) -> futures::future::BoxFuture<'static, anyhow::Result<Option<String>>> {
+            Box::pin(async { Ok(None) })
         }
 
         fn style_agent_icon(

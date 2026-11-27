@@ -968,16 +968,14 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
     fn agent_handoff(
         &self,
         context: terminal::agent::AgentViewContext,
-    ) -> futures::future::BoxFuture<'static, Option<String>> {
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<Option<String>>> {
         let extension = self.extension.clone();
         let context = extension_view_context(context);
         async move {
-            extension
+            Ok(extension
                 .terminal_agent_handoff(context)
-                .await
-                .log_err()
-                .flatten()
-                .filter(|handoff| !handoff.trim().is_empty())
+                .await?
+                .filter(|handoff| !handoff.trim().is_empty()))
         }
         .boxed()
     }

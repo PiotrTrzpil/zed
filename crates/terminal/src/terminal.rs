@@ -3265,24 +3265,44 @@ impl Terminal {
     }
 
     /// Asks the agent's extension for a prompt that starts a new session carrying on from
-    /// the foreground agent's conversation. `None` when no agent runs or none can hand off.
-    pub fn agent_handoff(&self, cx: &App) -> Task<Option<String>> {
-        // The extension gets the tab's badges, done mark and link; no slot is drawn here,
-        // so the width is 0.
-        let context = self
-            .agent
-            .view_context(agent::AgentViewSlot::Tab)
-            .filter(|context| context.pid.is_some())
-            .map(|context| agent::AgentViewContext {
-                width_px: 0,
-                ..context
-            });
-        match context {
-            Some(context) => {
-                cx.background_spawn(agent::TerminalAgentRegistry::agent_handoff(context))
-            }
-            None => Task::ready(None),
+    /// the foreground agent's conversation, with an error to show the user when it has none.
+    ///
+    /// The agent's files can be caught mid-write and its extension mid-reload, so a miss
+    /// is asked again a few times before it counts.
+    pub fn agent_handoff(&self, cx: &App) -> Task<anyhow::Result<String>> {
+        let Some(context) = self.agent.handoff_context(self.foreground_agent()) else {
+            return Task::ready(Err(anyhow::anyhow!("No agent is running in this terminal")));
+        };
+        let label = context.kind.label();
+        if context.pid.is_none() {
+            return Task::ready(Err(anyhow::anyhow!(
+                "Couldn't find {label}'s process in this terminal"
+            )));
         }
+        let executor = cx.background_executor().clone();
+        cx.background_spawn(async move {
+            let mut attempt = 1;
+            loop {
+                let outcome = agent::TerminalAgentRegistry::agent_handoff(context.clone()).await;
+                match outcome {
+                    Ok(Some(handoff)) => return Ok(handoff),
+                    _ if attempt < agent::HANDOFF_ATTEMPTS => {
+                        attempt += 1;
+                        executor.timer(agent::HANDOFF_RETRY_DELAY).await;
+                    }
+                    Ok(None) => {
+                        return Err(anyhow::anyhow!(
+                            "{label} has no conversation to hand off yet"
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(error.context(format!(
+                            "{label}'s extension failed to write the handoff prompt"
+                        )));
+                    }
+                }
+            }
+        })
     }
 
     fn foreground_process_snapshot(&self) -> Option<(u32, String, Vec<String>)> {

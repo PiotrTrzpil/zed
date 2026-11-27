@@ -1322,11 +1322,14 @@ impl TerminalView {
             let handoff = handoff.await;
             workspace.update(cx, |workspace, cx| {
                 let message = match handoff {
-                    Some(handoff) => {
+                    Ok(handoff) => {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(handoff));
-                        "Copied a prompt that carries on from this agent session"
+                        "Copied a prompt that carries on from this agent session".to_string()
                     }
-                    None => "This terminal's agent has no handoff prompt",
+                    Err(error) => {
+                        log::warn!("copying the agent handoff: {error:#}");
+                        format!("{error:#}")
+                    }
                 };
                 workspace.show_toast(
                     Toast::new(NotificationId::unique::<CopyAgentHandoff>(), message),
