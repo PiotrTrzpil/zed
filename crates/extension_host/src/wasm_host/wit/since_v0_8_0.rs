@@ -954,6 +954,7 @@ impl From<terminal_agent::TerminalAgentStatus> for extension::TerminalAgentStatu
             presence: value.presence.into(),
             background: value.background,
             loops: value.loops,
+            asking: value.asking,
             status_label: value.status_label,
         }
     }
@@ -965,6 +966,7 @@ impl From<extension::TerminalAgentStatus> for terminal_agent::TerminalAgentStatu
             presence: value.presence.into(),
             background: value.background,
             loops: value.loops,
+            asking: value.asking,
             status_label: value.status_label,
         }
     }
@@ -1049,6 +1051,7 @@ impl From<terminal_agent::TerminalIconOverlay> for extension::TerminalIconOverla
             pulse_ms: value.pulse_ms,
             urgent_pulse_ms: value.urgent_pulse_ms,
             stop_pulse_when_active: value.stop_pulse_when_active,
+            blink: value.blink,
         }
     }
 }
@@ -1081,6 +1084,21 @@ impl From<terminal_agent::TerminalIconStyle> for extension::TerminalIconStyle {
             overlays: value.overlays.into_iter().map(Into::into).collect(),
             badges: value.badges.into_iter().map(Into::into).collect(),
             done: value.done,
+            bell: value.bell.map(Into::into),
+        }
+    }
+}
+
+impl From<terminal_agent::TerminalBell> for extension::TerminalBell {
+    fn from(value: terminal_agent::TerminalBell) -> Self {
+        Self {
+            sound: match value.sound {
+                terminal_agent::TerminalSound::SystemBell => extension::TerminalSound::SystemBell,
+                terminal_agent::TerminalSound::Zed(name) => extension::TerminalSound::Zed(name),
+                terminal_agent::TerminalSound::File(path) => extension::TerminalSound::File(path),
+            },
+            interval_ms: value.interval_ms,
+            when_focused: value.when_focused,
         }
     }
 }

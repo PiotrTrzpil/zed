@@ -17,6 +17,9 @@ interface terminal-agent {
         background: u32,
         /// Agent loops still running.
         loops: u32,
+        /// Whether, while idle, a dialog waits on an answer in place of the composer: a
+        /// permission prompt or a question.
+        asking: bool,
         /// Optional custom status line for the tab's hover peek.
         status-label: option<string>,
     }
@@ -107,6 +110,8 @@ interface terminal-agent {
         urgent-pulse-ms: option<u32>,
         /// Whether to stop pulsing when the terminal tab is active.
         stop-pulse-when-active: bool,
+        /// Whether the pulse snaps on and off each half period instead of fading.
+        blink: bool,
     }
 
     /// A file the agent reads from its working directory, as the manifest's `project_files` names it.
@@ -153,6 +158,27 @@ interface terminal-agent {
         badges: list<terminal-badge-style>,
         /// Optional override for whether the agent's task is marked done.
         done: option<bool>,
+        /// A sound to play while this style is in effect.
+        bell: option<terminal-bell>,
+    }
+
+    /// A sound Zed plays for an agent's terminal.
+    variant terminal-sound {
+        /// The system's alert sound.
+        system-bell,
+        /// One of Zed's own sounds by name, such as "agent_done".
+        zed(string),
+        /// A WAV file, as a path relative to the extension root.
+        file(string),
+    }
+
+    /// A sound that plays when a style carrying it takes effect, and repeats while it stays.
+    record terminal-bell {
+        sound: terminal-sound,
+        /// Play again this often, in milliseconds (at least 1000); none plays once.
+        interval-ms: option<u32>,
+        /// Whether to play while the terminal is focused in an active window.
+        when-focused: bool,
     }
 
     /// Where in the terminal UI an extension-drawn view goes.

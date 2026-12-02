@@ -87,6 +87,22 @@ pub(crate) fn pulsing<E: IntoElement + Styled + 'static>(
         .into_any_element()
 }
 
+/// Shows `element` for the first half of each `period` and hides it for the second.
+pub(crate) fn blinking<E: IntoElement + Styled + 'static>(
+    element: E,
+    id: impl Into<SharedString>,
+    period: u32,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    element
+        .with_animation(
+            ElementId::Name(format!("{id}-{period}").into()),
+            Animation::new(Duration::from_millis(u64::from(period))).repeat(),
+            |element, progress| element.opacity(if progress < 0.5 { 1. } else { 0. }),
+        )
+        .into_any_element()
+}
+
 /// An absolutely placed box `offset` pixels past this corner of its parent, or past the
 /// middle of this edge (a strip along the edge that centers what it holds).
 pub(crate) fn corner_div(position: AgentIconOverlayPosition, offset: f32) -> Div {

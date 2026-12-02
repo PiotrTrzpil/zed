@@ -31,6 +31,22 @@ pub enum Sound {
 }
 
 impl Sound {
+    /// The sound whose file is named `name` (without `.wav`), such as "agent_done".
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Joined,
+            Self::GuestJoined,
+            Self::Leave,
+            Self::Mute,
+            Self::Unmute,
+            Self::StartScreenshare,
+            Self::StopScreenshare,
+            Self::AgentDone,
+        ]
+        .into_iter()
+        .find(|sound| sound.file() == name)
+    }
+
     fn file(&self) -> &'static str {
         match self {
             Self::Joined => "joined_call",

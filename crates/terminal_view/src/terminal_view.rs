@@ -9,10 +9,11 @@ mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 
 use agent_view::{
-    VIEW_CARD_MAX_WIDTH_REMS, ViewActionHandler, corner_div, icon_overlay_div, pulsing,
+    VIEW_CARD_MAX_WIDTH_REMS, ViewActionHandler, blinking, corner_div, icon_overlay_div, pulsing,
     render_agent_view, status_check_dot, status_dot, status_pill, status_spinner, view_card,
     width_probe,
 };
+use audio::{Audio, Sound};
 use collections::HashMap;
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
@@ -50,9 +51,9 @@ use terminal::{
     ScrollToBottom, ScrollToTop, Search, ShowCharacterPalette, TaskState, TaskStatus, Terminal,
     TerminalBounds, ToggleViMode,
     agent::{
-        AgentDetailSection, AgentIconOverlay, AgentIconOverlayKind, AgentIconOverlayPosition,
-        AgentIconSource, AgentIconStyle, AgentInfo, AgentMenuItem, AgentPresence, AgentViewEffect,
-        AgentViewSlot,
+        AgentBell, AgentDetailSection, AgentIconOverlay, AgentIconOverlayKind,
+        AgentIconOverlayPosition, AgentIconSource, AgentIconStyle, AgentInfo, AgentMenuItem,
+        AgentPresence, AgentSound, AgentViewEffect, AgentViewSlot,
     },
     terminal_settings::{CursorShape, TerminalSettings},
 };
@@ -321,6 +322,8 @@ pub struct TerminalView {
     has_bell: bool,
     /// The agent's presence when it last changed, to see a turn finish.
     agent_presence: Option<AgentPresence>,
+    /// Plays the bell the agent's icon style asks for, while it asks.
+    agent_bell: Option<(AgentBell, Task<()>)>,
     context_menu: Option<(Entity<ContextMenu>, GpuiPoint<Pixels>, Subscription)>,
     /// Where the agent's `Panel` card is anchored, set when an `OpenPanel` effect opens it.
     agent_panel_position: Option<GpuiPoint<Pixels>>,
@@ -485,6 +488,7 @@ impl TerminalView {
             project,
             has_bell: false,
             agent_presence: None,
+            agent_bell: None,
             focus_handle,
             context_menu: None,
             agent_panel_position: None,
@@ -904,6 +908,9 @@ impl TerminalView {
         };
 
         match pulse_ms.filter(|&period| period > 0) {
+            Some(period) if overlay.blink => {
+                blinking(element, format!("agent-custom-blink-{id}-{index}"), period)
+            }
             Some(period) => pulsing(element, format!("agent-custom-pulse-{id}-{index}"), period),
             None => element.into_any_element(),
         }
@@ -1301,6 +1308,66 @@ impl TerminalView {
         } else {
             attention.0.insert(workspace, self.self_handle.entity_id());
         }
+    }
+
+    /// Plays `bell` at once and then at its interval until the task is dropped. A sound
+    /// that can't be found or read falls back to the system bell, so a request still rings.
+    fn ring_agent_bell(
+        &self,
+        bell: AgentBell,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        enum Ring {
+            System,
+            Zed(Sound),
+            Wav(Arc<[u8]>),
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let ring = match &bell.sound {
+                AgentSound::SystemBell => Ring::System,
+                AgentSound::Zed(name) => match Sound::from_name(name) {
+                    Some(sound) => Ring::Zed(sound),
+                    None => {
+                        log::warn!("an agent bell asked for an unknown Zed sound {name:?}");
+                        Ring::System
+                    }
+                },
+                AgentSound::File(path) => {
+                    let read = cx.background_executor().spawn({
+                        let path = path.clone();
+                        async move { std::fs::read(path) }
+                    });
+                    match read.await {
+                        Ok(bytes) => Ring::Wav(bytes.into()),
+                        Err(error) => {
+                            log::warn!("reading agent bell sound {}: {error}", path.display());
+                            Ring::System
+                        }
+                    }
+                }
+            };
+            loop {
+                let played = this.update_in(cx, |this, window, cx| {
+                    let looking = window.is_window_active() && this.focus_handle.is_focused(window);
+                    if looking && !bell.when_focused {
+                        return;
+                    }
+                    match &ring {
+                        Ring::System => window.play_system_bell(),
+                        Ring::Zed(sound) => Audio::play_sound(*sound, cx),
+                        Ring::Wav(bytes) => Audio::play_wav(bytes.clone(), cx),
+                    }
+                });
+                let Some(interval) = bell.interval else {
+                    break;
+                };
+                if played.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(interval).await;
+            }
+        })
     }
 
     fn is_last_used(&self, cx: &App) -> bool {
@@ -2348,6 +2415,16 @@ fn subscribe_for_terminal_events(
                         }
                     }
                     terminal_view.agent_presence = presence;
+                    let bell = terminal
+                        .read(cx)
+                        .agent()
+                        .and_then(|agent| agent.icon_style.as_ref()?.bell.clone());
+                    if terminal_view.agent_bell.as_ref().map(|(bell, _)| bell) != bell.as_ref() {
+                        terminal_view.agent_bell = bell.map(|bell| {
+                            let task = terminal_view.ring_agent_bell(bell.clone(), window, cx);
+                            (bell, task)
+                        });
+                    }
                     cx.emit(ItemEvent::UpdateTab);
                     cx.notify();
                 }

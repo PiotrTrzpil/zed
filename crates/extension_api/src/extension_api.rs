@@ -40,12 +40,12 @@ pub use wit::{
     zed::extension::terminal_agent::{
         TerminalAgentConversation, TerminalAgentDetail, TerminalAgentDetailSection,
         TerminalAgentFile, TerminalAgentIconContext, TerminalAgentPresence, TerminalAgentProcess,
-        TerminalAgentStatus,
-        TerminalBadgeStyle, TerminalCaretMark, TerminalCaretMotion, TerminalCaretStyle,
-        TerminalIconOverlay, TerminalIconOverlayKind, TerminalIconOverlayPosition,
-        TerminalIconStyle, TerminalMenuItem, TerminalViewAlign, TerminalViewContext,
-        TerminalViewEffect, TerminalViewKind, TerminalViewLayout, TerminalViewNode,
-        TerminalViewRing, TerminalViewSlot, TerminalViewText, TerminalViewTextSize,
+        TerminalAgentStatus, TerminalBadgeStyle, TerminalBell, TerminalCaretMark,
+        TerminalCaretMotion, TerminalCaretStyle, TerminalIconOverlay, TerminalIconOverlayKind,
+        TerminalIconOverlayPosition, TerminalIconStyle, TerminalMenuItem, TerminalSound,
+        TerminalViewAlign, TerminalViewContext, TerminalViewEffect, TerminalViewKind,
+        TerminalViewLayout, TerminalViewNode, TerminalViewRing, TerminalViewSlot, TerminalViewText,
+        TerminalViewTextSize,
     },
 };
 

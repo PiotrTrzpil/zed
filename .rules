@@ -189,6 +189,12 @@ Rules emerge from validated patterns, not one-off observations. The workflow is:
 2. Team validates the pattern in code review.
 3. A dedicated commit adds the rule with context on *why* it exists.
 
+# Terminal coding agents: extension first
+
+* Everything specific to a coding agent (Claude, Antigravity, Codex, Grok, ...) lives in the extension at `~/Code/Scripts/new-mac-setup/configs/zed/extension`: reading its state off the screen, deciding what counts as waiting, asking or done, and how that looks or sounds (icons, colors, pulses, bells and their timing).
+* Zed only gives generic support the extension drives through the extension API (`crates/extension_api/wit/since_v0.8.0/terminal-agent.wit`): carrying status fields, drawing what a style or view asks for, playing a bell when asked. Don't put agent names, regexes or attention policy in Zed, and don't add a Zed setting for something the extension can decide.
+* When a feature needs both, add the smallest generic hook to the WIT and Zed, and put the behavior in the extension.
+
 # Experimental Zed build
 
 * The experimental build runs as `/Volumes/M2Drive/zed/target/debug/zed --user-data-dir ~/.zed-experimental`. Its extensions live in `~/.zed-experimental/extensions`, and `installed/unified` is a symlink to `~/Code/Scripts/new-mac-setup/configs/zed/extension`.

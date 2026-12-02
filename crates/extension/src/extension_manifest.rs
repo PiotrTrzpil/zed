@@ -353,6 +353,10 @@ pub struct TerminalAgentManifestEntry {
     /// `terminal_agent_conversation` (at most 64 per process).
     #[serde(default)]
     pub open_files: bool,
+    /// Whether to pass the arguments of the agent's process and its descendants to
+    /// `terminal_agent_conversation` even when nothing else is read from them.
+    #[serde(default)]
+    pub process_argv: bool,
     /// Ways to start the agent, offered in the terminal panel's "New…" menu.
     #[serde(default)]
     pub launch: Vec<TerminalAgentLaunch>,

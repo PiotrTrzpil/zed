@@ -11,7 +11,7 @@ pub(super) use cpal::Sample;
 
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source, mixer::Mixer, source::Buffered};
 use settings::Settings;
-use std::io::Cursor;
+use std::{io::Cursor, sync::Arc};
 use util::ResultExt;
 
 mod echo_canceller;
@@ -88,6 +88,23 @@ impl Audio {
         let output_audio_device = AudioSettings::get_global(cx).output_audio_device.clone();
         cx.update_default_global(|this: &mut Self, cx| {
             let source = this.sound_source(sound, cx).log_err()?;
+            let output_mixer = this
+                .ensure_output_exists(output_audio_device, cx)
+                .context("Could not get output mixer")
+                .log_err()?;
+
+            output_mixer.add(source);
+            Some(())
+        });
+    }
+
+    /// Plays a WAV file's `bytes`, such as a sound an extension ships.
+    pub fn play_wav(bytes: Arc<[u8]>, cx: &mut App) {
+        let output_audio_device = AudioSettings::get_global(cx).output_audio_device.clone();
+        cx.update_default_global(|this: &mut Self, cx| {
+            let source = Decoder::new(Cursor::new(bytes))
+                .context("Could not decode the WAV sound")
+                .log_err()?;
             let output_mixer = this
                 .ensure_output_exists(output_audio_device, cx)
                 .context("Could not get output mixer")

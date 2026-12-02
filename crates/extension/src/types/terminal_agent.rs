@@ -18,6 +18,9 @@ pub struct TerminalAgentStatus {
     pub background: u32,
     /// Agent loops still running.
     pub loops: u32,
+    /// Whether, while idle, a dialog waits on an answer in place of the composer: a
+    /// permission prompt or a question.
+    pub asking: bool,
     /// Optional custom status line for the tab's hover peek.
     pub status_label: Option<String>,
 }
@@ -112,6 +115,8 @@ pub struct TerminalIconOverlay {
     pub urgent_pulse_ms: Option<u32>,
     /// Whether to stop pulsing when the terminal tab is active.
     pub stop_pulse_when_active: bool,
+    /// Whether the pulse snaps on and off each half period instead of fading.
+    pub blink: bool,
 }
 
 /// A file the agent reads from its working directory, as the manifest's `project_files`
@@ -163,6 +168,29 @@ pub struct TerminalIconStyle {
     pub badges: Vec<TerminalBadgeStyle>,
     /// Optional override for whether the agent's task is marked done.
     pub done: Option<bool>,
+    /// A sound to play while this style is in effect.
+    pub bell: Option<TerminalBell>,
+}
+
+/// A sound Zed plays for an agent's terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalSound {
+    /// The system's alert sound.
+    SystemBell,
+    /// One of Zed's own sounds by name, such as "agent_done".
+    Zed(String),
+    /// A WAV file, as a path relative to the extension root.
+    File(String),
+}
+
+/// A sound that plays when a style carrying it takes effect, and repeats while it stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalBell {
+    pub sound: TerminalSound,
+    /// Play again this often, in milliseconds; none plays once.
+    pub interval_ms: Option<u32>,
+    /// Whether to play while the terminal is focused in an active window.
+    pub when_focused: bool,
 }
 
 /// Where in the terminal UI an extension-drawn view goes.

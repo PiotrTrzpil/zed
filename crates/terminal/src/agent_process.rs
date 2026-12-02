@@ -39,12 +39,13 @@ pub struct ProcessWants {
     /// Absolute directories; only open files under them are reported.
     pub read_dirs: Vec<PathBuf>,
     pub open_files: bool,
+    pub argv: bool,
 }
 
 impl ProcessWants {
     /// Whether nothing is asked, so no process is read at all.
     pub fn is_empty(&self) -> bool {
-        self.env.is_empty() && !self.open_files
+        self.env.is_empty() && !self.open_files && !self.argv
     }
 
     /// Adds what `other` asks for.
@@ -60,6 +61,7 @@ impl ProcessWants {
             }
         }
         self.open_files |= other.open_files;
+        self.argv |= other.argv;
     }
 }
 
@@ -394,15 +396,22 @@ mod tests {
             env: vec!["A".to_owned()],
             read_dirs: vec![PathBuf::from("/d")],
             open_files: false,
+            argv: false,
         };
         wants.merge(&ProcessWants {
             env: vec!["A".to_owned(), "B".to_owned()],
             read_dirs: vec![PathBuf::from("/d")],
             open_files: true,
+            argv: false,
         });
         assert_eq!(wants.env, vec!["A".to_owned(), "B".to_owned()]);
         assert_eq!(wants.read_dirs.len(), 1);
         assert!(wants.open_files && !wants.is_empty());
         assert!(ProcessWants::default().is_empty());
+        assert!(!ProcessWants {
+            argv: true,
+            ..ProcessWants::default()
+        }
+        .is_empty());
     }
 }

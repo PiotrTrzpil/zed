@@ -796,6 +796,7 @@ impl extension::ExtensionTerminalAgentProxy for TerminalAgentRegistryProxy {
                     entry.process_env,
                     expand_read_dirs(&entry.read_dirs),
                     entry.open_files,
+                    entry.process_argv,
                 )
             })
             .collect();
@@ -883,6 +884,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                     presence,
                     background: status.background,
                     loops: status.loops,
+                    asking: status.asking,
                 },
                 status_label: status
                     .status_label
@@ -1002,6 +1004,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 presence,
                 background: status.background,
                 loops: status.loops,
+                asking: status.asking,
                 status_label,
             },
             badges,
@@ -1054,6 +1057,7 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                         pulse_ms: overlay.pulse_ms,
                         urgent_pulse_ms: overlay.urgent_pulse_ms,
                         stop_pulse_when_active: overlay.stop_pulse_when_active,
+                        blink: overlay.blink,
                     }
                 })
                 .collect();
@@ -1074,6 +1078,24 @@ impl terminal::agent::TerminalAgentExtensionProvider for ExtensionTerminalAgentA
                 overlays,
                 badges,
                 done: style.done,
+                bell: style.bell.map(|bell| terminal::agent::AgentBell {
+                    sound: match bell.sound {
+                        extension::TerminalSound::SystemBell => {
+                            terminal::agent::AgentSound::SystemBell
+                        }
+                        extension::TerminalSound::Zed(name) => {
+                            terminal::agent::AgentSound::Zed(name.into())
+                        }
+                        extension::TerminalSound::File(path) => {
+                            terminal::agent::AgentSound::File(extension_dir.join(path))
+                        }
+                    },
+                    // An extension's typo must not turn into a bell storm.
+                    interval: bell
+                        .interval_ms
+                        .map(|ms| std::time::Duration::from_millis(ms.max(1000).into())),
+                    when_focused: bell.when_focused,
+                }),
             })
         }
         .boxed()
@@ -1226,6 +1248,7 @@ fn extension_view_context(
             presence,
             background: context.status.background,
             loops: context.status.loops,
+            asking: context.status.asking,
             status_label: context.status_label,
         },
         badges: context.badges,

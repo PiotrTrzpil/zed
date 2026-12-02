@@ -51,10 +51,6 @@ triple="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
 build_dir="$target_dir/$triple/app"
 settings="$HOME/.config/zed/settings.json"
 
-if pgrep -af "^$app/Contents/MacOS/zed" >/dev/null; then
-    echo "Zed is running from $app; quit it first (cmd-q), then rerun." >&2
-    exit 1
-fi
 if [ "$(jq -r '.auto_update' "$settings" 2>/dev/null)" != "false" ]; then
     echo "Set \"auto_update\": false in $settings first, or Zed would replace this build" >&2
     echo "with the official release (new-mac-setup's user/zed.nu sets it)." >&2
@@ -96,6 +92,14 @@ sed '/com.apple.developer.associated-domains/,+1d' crates/zed/resources/zed.enti
     > "$app_path/Contents/Resources/zed.entitlements"
 codesign --force --deep --sign - \
     --entitlements "$app_path/Contents/Resources/zed.entitlements" "$app_path"
+
+# Zed can stay open while it builds; only the swap needs it closed.
+if pgrep -af "^$app/Contents/MacOS/zed" >/dev/null; then
+    echo "Built. Quit Zed (cmd-q) to install it; waiting..."
+    while pgrep -af "^$app/Contents/MacOS/zed" >/dev/null; do
+        sleep 1
+    done
+fi
 
 echo "Installing $app..."
 if brew list --cask zed >/dev/null 2>&1; then

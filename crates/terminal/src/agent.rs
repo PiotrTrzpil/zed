@@ -129,6 +129,8 @@ pub struct AgentStatus {
     pub background: u32,
     /// Agent loops still running.
     pub loops: u32,
+    /// Whether, while idle, a dialog waits on an answer: a permission prompt or a question.
+    pub asking: bool,
 }
 
 impl AgentStatus {
@@ -138,6 +140,7 @@ impl AgentStatus {
             presence,
             background: 0,
             loops: 0,
+            asking: false,
         }
     }
 }
@@ -241,6 +244,8 @@ pub struct AgentIconOverlay {
     pub pulse_ms: Option<u32>,
     pub urgent_pulse_ms: Option<u32>,
     pub stop_pulse_when_active: bool,
+    /// The pulse snaps on and off each half period instead of fading.
+    pub blink: bool,
 }
 
 /// Custom visual style for a terminal tab's agent icon, status overlays, and badges.
@@ -250,6 +255,26 @@ pub struct AgentIconStyle {
     pub overlays: Vec<AgentIconOverlay>,
     pub badges: Vec<AgentBadgeStyle>,
     pub done: Option<bool>,
+    pub bell: Option<AgentBell>,
+}
+
+/// A sound an extension asks for, as `terminal-sound` in its API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentSound {
+    SystemBell,
+    /// One of Zed's own sounds, by name.
+    Zed(SharedString),
+    /// A WAV file.
+    File(PathBuf),
+}
+
+/// A sound that plays when a style carrying it takes effect, and repeats while it stays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentBell {
+    pub sound: AgentSound,
+    /// How often to play again; none plays once.
+    pub interval: Option<Duration>,
+    pub when_focused: bool,
 }
 
 /// Metadata declared for a terminal coding agent in `extension.toml`.
@@ -346,12 +371,14 @@ impl TerminalAgentDescriptor {
     }
 
     /// Sets what the agent's extension reads from its processes: the variables named in
-    /// `process_env`, and the open files under `read_dirs` when `open_files` is on.
+    /// `process_env`, the open files under `read_dirs` when `open_files` is on, and the
+    /// arguments alone when `argv` is on.
     pub fn with_process_wants(
         mut self,
         process_env: Vec<String>,
         read_dirs: Vec<PathBuf>,
         open_files: bool,
+        argv: bool,
     ) -> Self {
         self.process_wants = ProcessWants {
             env: process_env
@@ -361,6 +388,7 @@ impl TerminalAgentDescriptor {
                 .collect(),
             read_dirs,
             open_files,
+            argv,
         };
         self
     }
@@ -1222,7 +1250,9 @@ mod tests {
             .expect("the foreground agent while none shows");
         assert_eq!((context.kind, context.pid), (claude, Some(4200)));
 
-        tracker.hold.note(status(AgentPresence::Busy), Instant::now());
+        tracker
+            .hold
+            .note(status(AgentPresence::Busy), Instant::now());
         let context = tracker
             .handoff_context(Some((claude, 4300)))
             .expect("the agent on show");
